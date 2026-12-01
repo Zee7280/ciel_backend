@@ -529,6 +529,15 @@ export class StudentReport {
   adminSupplementalEvidence?: Array<Record<string, unknown>> | null;
 
   /**
+   * CII analyser review record (see `cii-review-record.ts`): evidence originals the Super Admin
+   * inspected, a material integrity concern and its resolution, and review events. Advisory only:
+   * the score and approval never read it. `select: false`, like the supplemental evidence, so it is
+   * returned only by the Admin review-record endpoint.
+   */
+  @Column({ type: 'jsonb', nullable: true, select: false })
+  ciiReviewRecord?: Record<string, unknown> | null;
+
+  /**
    * Independent AI analyses run from My Impact Wall.
    *
    * These do NOT overwrite the admin-approved record. Each analysis is

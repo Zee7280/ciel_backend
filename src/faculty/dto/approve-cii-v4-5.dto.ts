@@ -4,6 +4,7 @@ import {
   ArrayMinSize,
   IsArray,
   IsBoolean,
+  IsIn,
   IsInt,
   IsNumber,
   IsObject,
@@ -33,6 +34,37 @@ export class AdminEvidenceCriterionDto {
   @IsArray()
   @IsString({ each: true })
   evidenceIds?: string[];
+}
+
+/** One Super Admin action on the CII review record (inspected originals, material concern). */
+export class CiiReviewRecordActionDto {
+  @IsIn(['inspect', 'uninspect', 'concern'])
+  action: 'inspect' | 'uninspect' | 'concern';
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  fileKey?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(300)
+  fileName?: string;
+
+  @IsOptional()
+  @IsIn(['none', 'open', 'resolved'])
+  concernStatus?: 'none' | 'open' | 'resolved';
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  concernNote?: string;
+
+  /** The record revision the editor read; a mismatch means someone else changed it. */
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  expectedRevision?: number;
 }
 
 /** R3: the Admin's sourced L6 (sustained impact) confirmations. */

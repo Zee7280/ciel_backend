@@ -15,6 +15,13 @@ import {
   WhereExpressionBuilder,
 } from 'typeorm';
 import * as crypto from 'crypto';
+import {
+  applyCiiReviewAction,
+  CiiReviewRecordError,
+  readCiiReviewRecord,
+  type CiiReviewConcernStatus,
+  type CiiReviewRecord,
+} from './cii-review-record';
 import { StudentReport } from './entities/student-report.entity';
 import { StudentReportsService } from './student-reports.service';
 import { FacultyService } from '../faculty/faculty.service';
@@ -1212,6 +1219,105 @@ export class FacultyReportsService {
         'Reporting fee must be approved before CII analysis can run.',
       );
     }
+  }
+
+  /** CII analyser review record (Super Admin only; the column is `select: false`). */
+  async getCiiReviewRecordForAdmin(id: string): Promise<CiiReviewRecord> {
+    const row = await this.studentReportsRepository.findOne({
+      where: { id },
+      select: { id: true, ciiReviewRecord: true },
+    });
+    if (!row) {
+      throw new NotFoundException('Report not found.');
+    }
+    return readCiiReviewRecord(row.ciiReviewRecord);
+  }
+
+  /**
+   * One reviewer action on the review record: mark an evidence original inspected (or withdraw
+   * it), or record / resolve a material integrity concern. Advisory: no mark, CII or badge changes.
+   * Closed once the CII is locked; concurrent edits are rejected on the record revision.
+   */
+  async updateCiiReviewRecordForAdmin(
+    id: string,
+    adminId: string,
+    input: {
+      action: 'inspect' | 'uninspect' | 'concern';
+      fileKey?: string;
+      fileName?: string;
+      concernStatus?: CiiReviewConcernStatus;
+      concernNote?: string;
+      expectedRevision?: number;
+    },
+  ) {
+    const row = await this.studentReportsRepository.findOne({
+      where: { id },
+      select: { id: true, ciiV45Lock: true, ciiReviewRecord: true },
+    });
+    if (!row) {
+      throw new NotFoundException('Report not found.');
+    }
+    if ((row.ciiV45Lock as { locked?: unknown } | null)?.locked) {
+      throw new BadRequestException(
+        "This report's CII score is locked. The review record can no longer change.",
+      );
+    }
+    const current = readCiiReviewRecord(row.ciiReviewRecord);
+    if (
+      input.expectedRevision != null &&
+      input.expectedRevision !== current.revision
+    ) {
+      throw new ConflictException(
+        'The review record was changed by someone else. Refresh and try again.',
+      );
+    }
+    let next: CiiReviewRecord | null;
+    try {
+      next = applyCiiReviewAction(
+        current,
+        input.action === 'concern'
+          ? {
+              action: 'concern',
+              concernStatus: input.concernStatus ?? 'none',
+              concernNote: input.concernNote,
+            }
+          : {
+              action: input.action,
+              fileKey: input.fileKey ?? '',
+              fileName: input.fileName,
+            },
+        adminId,
+        new Date().toISOString(),
+      );
+    } catch (error) {
+      if (error instanceof CiiReviewRecordError) {
+        throw new BadRequestException(error.message);
+      }
+      throw error;
+    }
+    if (!next) {
+      return { success: true, data: current, unchanged: true };
+    }
+    const updated = await this.studentReportsRepository
+      .createQueryBuilder()
+      .update(StudentReport)
+      .set({
+        ciiReviewRecord: next,
+      } as unknown as import('typeorm').QueryDeepPartialEntity<StudentReport>)
+      .where('id = :id', { id: row.id })
+      .andWhere(
+        `("ciiV45Lock" IS NULL OR ("ciiV45Lock"->>'locked') IS DISTINCT FROM 'true')`,
+      )
+      .andWhere(`COALESCE(("ciiReviewRecord"->>'revision')::int, 0) = :rev`, {
+        rev: current.revision,
+      })
+      .execute();
+    if (!updated.affected) {
+      throw new ConflictException(
+        'The review record was changed by someone else, or the score was locked. Refresh and try again.',
+      );
+    }
+    return { success: true, data: next };
   }
 
   /**

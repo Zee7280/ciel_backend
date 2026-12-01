@@ -61,6 +61,7 @@ import {
 import {
   ApproveCiiV45Dto,
   CiiL6QualificationDto,
+  CiiReviewRecordActionDto,
   ModerateCiiV45Dto,
 } from '../faculty/dto/approve-cii-v4-5.dto';
 import { NpeRankingService } from '../ranking/npe-ranking.service';
@@ -881,6 +882,34 @@ export class AdminController {
       id,
       req.user.id,
       evidenceId,
+    );
+  }
+
+  /** CII analyser review record: inspected originals and material concern (advisory, Admin only). */
+  @Get('community-service/reports/:id/cii-v4-5/review-record')
+  @UseGuards(RolesGuard)
+  @Roles(UserRole.SUPER_ADMIN)
+  async communityServiceCiiReviewRecord(
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return {
+      success: true,
+      data: await this.facultyReportsService.getCiiReviewRecordForAdmin(id),
+    };
+  }
+
+  @Post('community-service/reports/:id/cii-v4-5/review-record')
+  @UseGuards(RolesGuard)
+  @Roles(UserRole.SUPER_ADMIN)
+  async communityServiceCiiReviewRecordUpdate(
+    @Request() req: AdminRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body: CiiReviewRecordActionDto,
+  ) {
+    return await this.facultyReportsService.updateCiiReviewRecordForAdmin(
+      id,
+      req.user.id,
+      body,
     );
   }
 

@@ -10,10 +10,12 @@ import {
  *
  *  - public:     anyone views (student, NGO, partner, faculty, university, admin, public);
  *                originals downloadable. Needs the public-share permission, otherwise restricted.
- *  - restricted / private: Student, Super Admin, Faculty and University may view.
+ *  - restricted: Student, Super Admin, Faculty and University may view.
  *                Partner / NGO / public never see the files. Never shown publicly.
- *                Only Super Admin may download the originals (review / record keeping);
- *                every other role is view-only.
+ *  - private:    Student and Super Admin only (sensitive evidence). Faculty and University
+ *                see the privacy status and the written answers, not the files.
+ *  Restricted and private originals: only Super Admin may download (review / record keeping);
+ *  every other role is view-only.
  */
 export type EvidenceViewerRole =
   | 'student'
@@ -47,17 +49,17 @@ export function canViewEvidence(
   report: { section8?: unknown; admin_status?: string | null },
   role: EvidenceViewerRole,
 ): boolean {
-  if (effectiveEvidenceVisibility(report.section8) === 'public') return true;
-  if (
-    role === 'student' ||
-    role === 'admin' ||
-    role === 'faculty' ||
-    role === 'university'
-  ) {
-    return true;
-  }
-  return false;
+  const visibility = effectiveEvidenceVisibility(report.section8);
+  if (visibility === 'public') return true;
+  if (role === 'student' || role === 'admin') return true;
+  if (visibility === 'private') return false;
+  return role === 'faculty' || role === 'university';
 }
+
+export const PRIVATE_EVIDENCE_MESSAGE =
+  'Private evidence: only the student and CIEL PK Super Admin can open these files';
+export const LOCKED_EVIDENCE_MESSAGE =
+  'Evidence verified — not publicly available';
 
 /**
  * Public evidence: anyone may download. Restricted / private: Super Admin only.
@@ -114,7 +116,12 @@ export function applyEvidenceAccess<
     visibility,
     can_view: allowed,
     can_download: canDownloadEvidence({ section8: data.section8 }, role),
-    message: allowed ? null : 'Evidence verified — not publicly available',
+    message: allowed
+      ? null
+      : visibility === 'private' &&
+          (role === 'faculty' || role === 'university')
+        ? PRIVATE_EVIDENCE_MESSAGE
+        : LOCKED_EVIDENCE_MESSAGE,
   };
   if (allowed) {
     return { ...response, data: { ...data, evidence_access: access } };

@@ -34,12 +34,16 @@ describe('evidence access matrix', () => {
   it.each(['restricted', 'private'])('%s: role/approval matrix', (v) => {
     const pending = { section8: { media_visible: v }, admin_status: 'pending' };
     const approved = { ...pending, admin_status: 'approved' };
+    // Academic roles open restricted evidence; private is the student and Super Admin only.
+    const academic = v === 'restricted';
     expect(canViewEvidence(pending, 'student')).toBe(true);
     expect(canViewEvidence(pending, 'admin')).toBe(true);
-    expect(canViewEvidence(pending, 'faculty')).toBe(true);
-    expect(canViewEvidence(pending, 'university')).toBe(true);
-    expect(canViewEvidence(approved, 'faculty')).toBe(true);
-    expect(canViewEvidence(approved, 'university')).toBe(true);
+    expect(canViewEvidence(approved, 'student')).toBe(true);
+    expect(canViewEvidence(approved, 'admin')).toBe(true);
+    expect(canViewEvidence(pending, 'faculty')).toBe(academic);
+    expect(canViewEvidence(pending, 'university')).toBe(academic);
+    expect(canViewEvidence(approved, 'faculty')).toBe(academic);
+    expect(canViewEvidence(approved, 'university')).toBe(academic);
     expect(canViewEvidence(approved, 'partner')).toBe(false);
     expect(canViewEvidence(approved, 'public')).toBe(false);
     expect(canDownloadEvidence(approved)).toBe(false);
@@ -55,6 +59,41 @@ describe('evidence access matrix', () => {
     // Super Admin may download restricted / private originals.
     expect(canDownloadEvidence(pending, 'admin')).toBe(true);
     expect(canDownloadEvidence(approved, 'admin')).toBe(true);
+  });
+
+  it('private: faculty and university get the written report without file links', () => {
+    const resp = {
+      data: {
+        admin_status: 'approved',
+        section8: {
+          media_visible: 'private',
+          evidence_files: ['https://x/a.pdf'],
+          description: 'd',
+        },
+        section1: {
+          attendance_logs: [{ evidence_url: 'https://x/b.jpg', hours: 2 }],
+        },
+      },
+    };
+    for (const role of ['faculty', 'university'] as const) {
+      const out = applyEvidenceAccess(resp, role)
+        .data as unknown as AccessedData;
+      expect(out.section8.evidence_files).toEqual([]);
+      expect(out.section8.description).toBe('d');
+      expect(out.section1.attendance_logs[0].hours).toBe(2);
+      expect(out.evidence_access.can_view).toBe(false);
+      expect(out.evidence_access.message).toMatch(
+        /only the student and CIEL PK Super Admin/,
+      );
+    }
+    const partner = applyEvidenceAccess(resp, 'partner')
+      .data as unknown as AccessedData;
+    expect(partner.evidence_access.message).toBe(
+      'Evidence verified — not publicly available',
+    );
+    const student = applyEvidenceAccess(resp, 'student')
+      .data as unknown as AccessedData;
+    expect(student.section8.evidence_files).toEqual(['https://x/a.pdf']);
   });
 
   it('public: everyone views and downloads', () => {

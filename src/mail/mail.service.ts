@@ -734,6 +734,51 @@ export class MailService {
     }
   }
 
+  /** QCI open event: the coordinating faculty member is asked to endorse before registration opens. */
+  async sendQciOpenEventEndorsementRequest(input: {
+    to: string;
+    facultyName: string;
+    leadName: string;
+    eventId: string;
+    title: string;
+    eventDate: string;
+    startTime: string;
+    endTime: string;
+    location: string;
+    capacity: number;
+  }) {
+    const from =
+      this.configService.get<string>('MAIL_FROM') ||
+      'CIEL <no-reply@cielpk.com>';
+    const e = (v: string) => this.escHtmlPlain(v);
+    const link = this.buildFrontendLink('/dashboard/faculty/quick-work', {
+      event: input.eventId,
+    });
+    const html = `
+      <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #e0e0e0; border-radius: 10px;">
+        <h2 style="color: #2f3a8f;">Endorse an open event</h2>
+        <p>Dear ${e(input.facultyName) || 'faculty member'},</p>
+        <p>${e(input.leadName)} named you as coordinating faculty for a Quick Community Impact open event. Registration opens only after you endorse it, and you review the attendance record after the event.</p>
+        <table style="width: 100%; border-collapse: collapse; font-size: 14px; margin: 12px 0;">
+          <tr><td style="padding: 4px 0; color: #666;">Event</td><td style="padding: 4px 0;"><strong>${e(input.title)}</strong></td></tr>
+          <tr><td style="padding: 4px 0; color: #666;">Date</td><td style="padding: 4px 0;">${e(input.eventDate)}, ${e(input.startTime)} to ${e(input.endTime)}</td></tr>
+          <tr><td style="padding: 4px 0; color: #666;">Venue</td><td style="padding: 4px 0;">${e(input.location)}</td></tr>
+          <tr><td style="padding: 4px 0; color: #666;">Capacity</td><td style="padding: 4px 0;">${input.capacity} students</td></tr>
+        </table>
+        <div style="text-align: center; margin: 26px 0 12px 0;">
+          <a href="${link}" style="background-color: #2f3a8f; color: white; padding: 12px 25px; text-decoration: none; border-radius: 5px; font-weight: bold;">Review and endorse</a>
+        </div>
+        <p style="font-size: 12px; color: #999; margin-top: 24px;">Sign in with this email address to see the event.</p>
+      </div>
+    `;
+    await this.sendMailReliable({
+      from,
+      to: input.to,
+      subject: `Endorse open event: ${input.title}`.slice(0, 180),
+      html,
+    });
+  }
+
   /**
    * Sent to a partner contact after they approved, asked for changes on, or declined an opportunity
    * from their public review link: invites them to register so they can follow it with an account.

@@ -13,6 +13,15 @@ import { QuickWorkPendingInvite } from './entities/quick-work-pending-invite.ent
 import { QuickWorkService } from './quick-work.service';
 import { QuickImpactPartnerService } from './quick-impact-partner.service';
 import {
+  QciOpenEvent,
+  QciOpenEventRegistration,
+} from './open-event/qci-open-event.entity';
+import { QciOpenEventService } from './open-event/qci-open-event.service';
+import {
+  FacultyQciOpenEventController,
+  QciOpenEventController,
+} from './open-event/qci-open-event.controller';
+import {
   AdminQuickWorkController,
   FacultyQuickWorkController,
   QuickWorkCertificateController,
@@ -28,6 +37,8 @@ import {
       QuickWorkLog,
       QuickWorkParticipant,
       QuickWorkPendingInvite,
+      QciOpenEvent,
+      QciOpenEventRegistration,
       User,
       FacultyUniversityConfirmation,
       AttendanceLog,
@@ -41,11 +52,13 @@ import {
     QuickWorkCertificateController,
     QuickWorkEmailResponseController,
     QuickWorkFacultyEmailReviewController,
+    QciOpenEventController,
+    FacultyQciOpenEventController,
     QuickWorkController,
     FacultyQuickWorkController,
     AdminQuickWorkController,
     PartnerQuickImpactController,
   ],
-  providers: [QuickWorkService, QuickImpactPartnerService],
+  providers: [QuickWorkService, QuickImpactPartnerService, QciOpenEventService],
 })
 export class QuickWorkModule {}

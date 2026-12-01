@@ -1,0 +1,186 @@
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  ParseUUIDPipe,
+  Patch,
+  Post,
+  Request,
+  UseGuards,
+} from '@nestjs/common';
+import { JwtAuthGuard } from '../../auth/jwt-auth.guard';
+import { RolesGuard } from '../../auth/roles.guard';
+import { Roles } from '../../auth/roles.decorator';
+import { UserRole } from '../../users/enums/user-role.enum';
+import { SubscriptionActiveGuard } from '../../student-subscription/subscription-active.guard';
+import { QciOpenEventService } from './qci-open-event.service';
+import {
+  EndorseQciOpenEventDto,
+  RegisterQciOpenEventDto,
+  SaveQciOpenEventDto,
+} from './qci-open-event.dto';
+
+type AuthedRequest = { user: { id: string } };
+
+/** Student side: the lead's event and the join / register flow. Same guards as Quick Impact Log. */
+@Controller('quick-work/open-events')
+@UseGuards(JwtAuthGuard, RolesGuard, SubscriptionActiveGuard)
+@Roles(UserRole.STUDENT)
+export class QciOpenEventController {
+  constructor(private readonly events: QciOpenEventService) {}
+
+  @Get('mine')
+  async mine(@Request() req: AuthedRequest) {
+    return { success: true, data: await this.events.listMine(req.user) };
+  }
+
+  @Get('join/:code')
+  async join(@Request() req: AuthedRequest, @Param('code') code: string) {
+    return {
+      success: true,
+      data: await this.events.joinPreview(req.user, code),
+    };
+  }
+
+  @Post('join/:code/register')
+  async register(
+    @Request() req: AuthedRequest,
+    @Param('code') code: string,
+    @Body() dto: RegisterQciOpenEventDto,
+  ) {
+    return {
+      success: true,
+      data: await this.events.register(req.user, code, dto),
+    };
+  }
+
+  @Post()
+  async create(
+    @Request() req: AuthedRequest,
+    @Body() dto: SaveQciOpenEventDto,
+  ) {
+    return {
+      success: true,
+      data: await this.events.createDraft(req.user, dto),
+    };
+  }
+
+  @Get(':id')
+  async get(
+    @Request() req: AuthedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return {
+      success: true,
+      data: await this.events.getForStudent(req.user, id),
+    };
+  }
+
+  /** The lead's editable fields (draft form). */
+  @Get(':id/draft')
+  async draft(
+    @Request() req: AuthedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return {
+      success: true,
+      data: await this.events.getDraftFields(req.user, id),
+    };
+  }
+
+  @Patch(':id')
+  async save(
+    @Request() req: AuthedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: SaveQciOpenEventDto,
+  ) {
+    return {
+      success: true,
+      data: await this.events.saveDraft(req.user, id, dto),
+    };
+  }
+
+  @Delete(':id')
+  async remove(
+    @Request() req: AuthedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return { success: true, data: await this.events.deleteDraft(req.user, id) };
+  }
+
+  @Post(':id/send')
+  async send(
+    @Request() req: AuthedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return {
+      success: true,
+      data: await this.events.sendToFaculty(req.user, id),
+    };
+  }
+
+  @Post(':id/withdraw')
+  async withdraw(
+    @Request() req: AuthedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return { success: true, data: await this.events.withdraw(req.user, id) };
+  }
+
+  @Post(':id/registration/cancel')
+  async cancel(
+    @Request() req: AuthedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return {
+      success: true,
+      data: await this.events.cancelRegistration(req.user, id),
+    };
+  }
+}
+
+/** Faculty side: endorse (or send back) before registration opens. */
+@Controller('faculty/quick-work/open-events')
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles(UserRole.FACULTY)
+export class FacultyQciOpenEventController {
+  constructor(private readonly events: QciOpenEventService) {}
+
+  @Get()
+  async list(@Request() req: AuthedRequest) {
+    return { success: true, data: await this.events.listForFaculty(req.user) };
+  }
+
+  @Get('pending-count')
+  async pending(@Request() req: AuthedRequest) {
+    return {
+      success: true,
+      data: await this.events.countPendingForFaculty(req.user),
+    };
+  }
+
+  @Get(':id')
+  async get(
+    @Request() req: AuthedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return {
+      success: true,
+      data: await this.events.getForFaculty(req.user, id),
+    };
+  }
+
+  @Post(':id/endorse')
+  async endorse(
+    @Request() req: AuthedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: EndorseQciOpenEventDto,
+  ) {
+    return {
+      success: true,
+      data: await this.events.endorse(req.user, id, dto),
+    };
+  }
+}

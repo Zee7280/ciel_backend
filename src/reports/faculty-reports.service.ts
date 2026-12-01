@@ -1235,18 +1235,23 @@ export class FacultyReportsService {
 
   /**
    * One reviewer action on the review record: mark an evidence original inspected (or withdraw
-   * it), or record / resolve a material integrity concern. Advisory: no mark, CII or badge changes.
+   * it), record / resolve a material integrity concern, or save a 40-question bank package
+   * answer. Advisory: no mark, CII or badge changes.
    * Closed once the CII is locked; concurrent edits are rejected on the record revision.
    */
   async updateCiiReviewRecordForAdmin(
     id: string,
     adminId: string,
     input: {
-      action: 'inspect' | 'uninspect' | 'concern';
+      action: 'inspect' | 'uninspect' | 'concern' | 'answer';
       fileKey?: string;
       fileName?: string;
       concernStatus?: CiiReviewConcernStatus;
       concernNote?: string;
+      questionId?: string;
+      answerStatus?: string;
+      answerReason?: string;
+      answerRefs?: string[];
       expectedRevision?: number;
     },
   ) {
@@ -1275,17 +1280,25 @@ export class FacultyReportsService {
     try {
       next = applyCiiReviewAction(
         current,
-        input.action === 'concern'
+        input.action === 'answer'
           ? {
-              action: 'concern',
-              concernStatus: input.concernStatus ?? 'none',
-              concernNote: input.concernNote,
+              action: 'answer',
+              questionId: input.questionId ?? '',
+              answerStatus: input.answerStatus ?? '',
+              answerReason: input.answerReason,
+              answerRefs: input.answerRefs,
             }
-          : {
-              action: input.action,
-              fileKey: input.fileKey ?? '',
-              fileName: input.fileName,
-            },
+          : input.action === 'concern'
+            ? {
+                action: 'concern',
+                concernStatus: input.concernStatus ?? 'none',
+                concernNote: input.concernNote,
+              }
+            : {
+                action: input.action,
+                fileKey: input.fileKey ?? '',
+                fileName: input.fileName,
+              },
         adminId,
         new Date().toISOString(),
       );

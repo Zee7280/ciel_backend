@@ -36,10 +36,13 @@ export class AdminEvidenceCriterionDto {
   evidenceIds?: string[];
 }
 
-/** One Super Admin action on the CII review record (inspected originals, material concern). */
+/**
+ * One Super Admin action on the CII review record (inspected originals, material concern,
+ * 40-question bank package answers).
+ */
 export class CiiReviewRecordActionDto {
-  @IsIn(['inspect', 'uninspect', 'concern'])
-  action: 'inspect' | 'uninspect' | 'concern';
+  @IsIn(['inspect', 'uninspect', 'concern', 'answer'])
+  action: 'inspect' | 'uninspect' | 'concern' | 'answer';
 
   @IsOptional()
   @IsString()
@@ -59,6 +62,34 @@ export class CiiReviewRecordActionDto {
   @IsString()
   @MaxLength(2000)
   concernNote?: string;
+
+  /** 40-question bank: question ID, e.g. M04-Q01. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  questionId?: string;
+
+  @IsOptional()
+  @IsIn([
+    'Fully supported',
+    'Partially supported',
+    'Unsupported',
+    'Not applicable',
+  ])
+  answerStatus?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  answerReason?: string;
+
+  /** Package sources cited: OPP, ATTEND, FLASH, SIGN, S1–S9, E01 …, ADD-1 … */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(40)
+  @IsString({ each: true })
+  @MaxLength(20, { each: true })
+  answerRefs?: string[];
 
   /** The record revision the editor read; a mismatch means someone else changed it. */
   @IsOptional()

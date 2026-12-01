@@ -1,7 +1,8 @@
 /**
  * CIEL PK Super Admin review record for the CII analyser (revised analyser: "Source packet" and
  * "Review decision"). It holds which evidence originals the reviewer inspected, any material
- * integrity or harm concern with its resolution, and a short event history.
+ * integrity or harm concern with its resolution, the package answers to the 40-question evidence
+ * map ("40-question bank"), and a short event history.
  *
  * Advisory only: nothing here changes a mark, the CII or the badge, and the approval path does not
  * read it. Stored in its own `select: false` column so it never leaves the Admin endpoints.
@@ -29,11 +30,85 @@ export interface CiiReviewEvent {
   at: string;
 }
 
+export const CII_QUESTION_ANSWER_STATUSES = [
+  'Fully supported',
+  'Partially supported',
+  'Unsupported',
+  'Not applicable',
+] as const;
+export type CiiQuestionAnswerStatus =
+  (typeof CII_QUESTION_ANSWER_STATUSES)[number];
+
+/**
+ * The 40 original question IDs of the revised analyser's evidence map (selected from the
+ * 440-question university bank). The frontend bank (utils/ciiQuestionBank.ts) carries the text.
+ */
+export const CII_BANK_QUESTION_IDS: readonly string[] = [
+  'M04-Q01',
+  'M04-Q04',
+  'M25-Q07',
+  'M03-Q01',
+  'M03-Q02',
+  'M03-Q03',
+  'M03-Q06',
+  'M03-Q13',
+  'M03-Q08',
+  'M26-Q07',
+  'M25-Q03',
+  'M05-Q01',
+  'M05-Q02',
+  'M25-Q04',
+  'M06-Q01',
+  'M06-Q02',
+  'M06-Q06',
+  'M06-Q10',
+  'M06-Q12',
+  'M23-Q07',
+  'M03-Q11',
+  'M21-Q03',
+  'M21-Q06',
+  'M07-Q11',
+  'M07-Q01',
+  'M07-Q04',
+  'M07-Q10',
+  'M26-Q01',
+  'M26-Q02',
+  'M26-Q04',
+  'M26-Q09',
+  'M26-Q17',
+  'M08-Q09',
+  'M25-Q11',
+  'M03-Q14',
+  'M25-Q09',
+  'M21-Q07',
+  'M25-Q13',
+  'M06-Q03',
+  'M25-Q10',
+];
+
+/**
+ * Package sources an answer may cite: the opportunity and roster, attendance, flashcard,
+ * sign-off, report sections S1–S9, evidence originals (E01 …) and Admin additions (ADD-1 …).
+ */
+const CII_ANSWER_REF = /^(OPP|ATTEND|FLASH|SIGN|S[1-9]|E\d{1,3}|ADD-\d{1,3})$/;
+export const CII_ANSWER_REF_LIMIT = 40;
+export const CII_ANSWER_REASON_MAX = 2000;
+
+export interface CiiQuestionAnswer {
+  status: CiiQuestionAnswerStatus;
+  reason: string;
+  refs: string[];
+  by: string;
+  at: string;
+}
+
 export interface CiiReviewRecord {
   /** Bumped on every saved change; the editor sends the revision it read. */
   revision: number;
   inspected: Record<string, CiiReviewInspection>;
   concern: CiiReviewConcern | null;
+  /** 40-question bank package answers, by question ID. Coverage adds no marks. */
+  answers: Record<string, CiiQuestionAnswer>;
   events: CiiReviewEvent[];
 }
 
@@ -43,6 +118,13 @@ export type CiiReviewAction =
       action: 'concern';
       concernStatus: CiiReviewConcernStatus;
       concernNote?: string;
+    }
+  | {
+      action: 'answer';
+      questionId: string;
+      answerStatus: string;
+      answerReason?: string;
+      answerRefs?: unknown;
     };
 
 /** Oldest events are dropped past this many, so the column stays small. */
@@ -60,7 +142,7 @@ const str = (value: unknown): string =>
       : '';
 
 export function emptyCiiReviewRecord(): CiiReviewRecord {
-  return { revision: 0, inspected: {}, concern: null, events: [] };
+  return { revision: 0, inspected: {}, concern: null, answers: {}, events: [] };
 }
 
 /** A stored value read defensively: anything malformed becomes an empty record. */
@@ -100,6 +182,34 @@ export function readCiiReviewRecord(value: unknown): CiiReviewRecord {
           at: str(rawConcern.at),
         }
       : null;
+  const answers: Record<string, CiiQuestionAnswer> = {};
+  const rawAnswers = raw.answers;
+  if (
+    rawAnswers &&
+    typeof rawAnswers === 'object' &&
+    !Array.isArray(rawAnswers)
+  ) {
+    for (const [key, item] of Object.entries(
+      rawAnswers as Record<string, unknown>,
+    )) {
+      if (!CII_BANK_QUESTION_IDS.includes(key)) continue;
+      if (!item || typeof item !== 'object') continue;
+      const row = item as Record<string, unknown>;
+      const status = CII_QUESTION_ANSWER_STATUSES.find((x) => x === row.status);
+      if (!status) continue;
+      answers[key] = {
+        status,
+        reason: str(row.reason),
+        refs: Array.isArray(row.refs)
+          ? (row.refs as unknown[])
+              .map(str)
+              .filter((r) => CII_ANSWER_REF.test(r))
+          : [],
+        by: str(row.by),
+        at: str(row.at),
+      };
+    }
+  }
   const events = Array.isArray(raw.events)
     ? (raw.events as unknown[])
         .filter(
@@ -117,6 +227,7 @@ export function readCiiReviewRecord(value: unknown): CiiReviewRecord {
     revision: Number.isInteger(revision) && revision >= 0 ? revision : 0,
     inspected,
     concern,
+    answers,
     events,
   };
 }
@@ -140,6 +251,65 @@ export function applyCiiReviewAction(
     events.push({ event, detail, by: actorId, at });
     while (events.length > CII_REVIEW_EVENT_LIMIT) events.shift();
   };
+  if (input.action === 'answer') {
+    const id = String(input.questionId ?? '').trim();
+    if (!CII_BANK_QUESTION_IDS.includes(id)) {
+      throw new CiiReviewRecordError(
+        'Choose a question from the 40-question bank.',
+      );
+    }
+    const status = CII_QUESTION_ANSWER_STATUSES.find(
+      (x) => x === input.answerStatus,
+    );
+    const reason = String(input.answerReason ?? '')
+      .trim()
+      .slice(0, CII_ANSWER_REASON_MAX);
+    if (!status || !reason) {
+      throw new CiiReviewRecordError(
+        'Choose a support status and record the answer or reason.',
+      );
+    }
+    const rawRefs = Array.isArray(input.answerRefs) ? input.answerRefs : [];
+    const refs: string[] = [];
+    for (const ref of rawRefs) {
+      const value = str(ref).trim();
+      if (!CII_ANSWER_REF.test(value)) {
+        throw new CiiReviewRecordError(
+          `Unknown package source: ${value.slice(0, 20)}.`,
+        );
+      }
+      if (!refs.includes(value)) refs.push(value);
+    }
+    if (refs.length > CII_ANSWER_REF_LIMIT) {
+      throw new CiiReviewRecordError('Cite fewer package sources.');
+    }
+    if (
+      (status === 'Fully supported' || status === 'Partially supported') &&
+      !refs.length
+    ) {
+      throw new CiiReviewRecordError('Cite a source for the supported answer.');
+    }
+    const before = current.answers[id];
+    if (
+      before &&
+      before.status === status &&
+      before.reason === reason &&
+      before.refs.join('|') === refs.join('|')
+    ) {
+      return null;
+    }
+    push('Package answer saved', `${id} · ${status}`);
+    return {
+      revision: current.revision + 1,
+      inspected: current.inspected,
+      concern: current.concern,
+      answers: {
+        ...current.answers,
+        [id]: { status, reason, refs, by: actorId, at },
+      },
+      events,
+    };
+  }
   if (input.action === 'concern') {
     const status = input.concernStatus;
     if (status !== 'none' && status !== 'open' && status !== 'resolved') {
@@ -168,6 +338,7 @@ export function applyCiiReviewAction(
       revision: current.revision + 1,
       inspected: current.inspected,
       concern: { status, note, by: actorId, at },
+      answers: current.answers,
       events,
     };
   }
@@ -193,6 +364,7 @@ export function applyCiiReviewAction(
     revision: current.revision + 1,
     inspected,
     concern: current.concern,
+    answers: current.answers,
     events,
   };
 }

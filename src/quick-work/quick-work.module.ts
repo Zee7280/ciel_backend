@@ -20,6 +20,7 @@ import { QciOpenEventService } from './open-event/qci-open-event.service';
 import {
   AdminQciOpenEventController,
   FacultyQciOpenEventController,
+  PublicQciEndorseController,
   PublicQciHostController,
   QciOpenEventController,
 } from './open-event/qci-open-event.controller';
@@ -58,6 +59,7 @@ import {
     FacultyQciOpenEventController,
     AdminQciOpenEventController,
     PublicQciHostController,
+    PublicQciEndorseController,
     QuickWorkController,
     FacultyQuickWorkController,
     AdminQuickWorkController,

@@ -142,6 +142,14 @@ export class QciOpenEvent {
   @Column({ type: 'timestamptz', nullable: true })
   sentAt: Date | null;
 
+  /**
+   * The faculty member's no-sign-in link in the endorsement email (48 hex). A new one is made on
+   * every send, so a link from an earlier send stops working. Never leaves the server except in
+   * that email.
+   */
+  @Column({ type: 'varchar', length: 64, default: '', select: false })
+  endorseToken: string;
+
   @Column({ type: 'timestamptz', nullable: true })
   endorsedAt: Date | null;
 

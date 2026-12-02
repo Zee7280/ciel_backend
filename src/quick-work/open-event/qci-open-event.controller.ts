@@ -445,3 +445,29 @@ export class PublicQciHostController {
     };
   }
 }
+
+/**
+ * The coordinating faculty member decides from the endorsement email without signing in: a secure
+ * link (48-hex token, new on every send) to endorse, ask for changes, or reject. It acts as the
+ * faculty account the event was sent to, and only while the event waits for endorsement.
+ */
+@Controller('public/qci/endorse')
+export class PublicQciEndorseController {
+  constructor(private readonly events: QciOpenEventService) {}
+
+  @Get(':token')
+  async view(@Param('token') token: string) {
+    return { success: true, data: await this.events.endorseLinkView(token) };
+  }
+
+  @Post(':token/decide')
+  async decide(
+    @Param('token') token: string,
+    @Body() dto: EndorseQciOpenEventDto,
+  ) {
+    return {
+      success: true,
+      data: await this.events.endorseLinkDecide(token, dto),
+    };
+  }
+}

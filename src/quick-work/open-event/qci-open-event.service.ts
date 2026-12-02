@@ -50,6 +50,8 @@ import {
   creditedWindow,
   hostCodeHash,
   personStatus,
+  qciEndedStage,
+  qciPreOpen,
   qciTrail,
   reviewSampleSize,
   type QciPersonStatus,
@@ -156,8 +158,11 @@ export class QciOpenEventService {
 
   async deleteDraft(viewer: Viewer, id: string) {
     const event = await this.loadAsLead(viewer, id);
-    if (event.stage !== 'draft') {
-      throw new BadRequestException('Only a draft can be deleted.');
+    // A rejected event never opened (no registrations), so the lead may clear it away too.
+    if (event.stage !== 'draft' && event.stage !== 'rejected') {
+      throw new BadRequestException(
+        'Only a draft or an event faculty did not endorse can be deleted.',
+      );
     }
     await this.eventRepo.delete({ id: event.id });
     return { deleted: true };
@@ -183,6 +188,9 @@ export class QciOpenEventService {
     event.leadName = me.name ?? event.leadName;
     event.sentAt = new Date();
     event.facultyNote = '';
+    // A fresh no-sign-in link on every send: a link from an earlier send stops working.
+    const endorseToken = randomBytes(24).toString('hex');
+    event.endorseToken = endorseToken;
     event.history = [...(event.history ?? []), this.entry('sent', me.id)];
     const saved = await this.eventRepo.save(event);
     await this.notify(
@@ -204,6 +212,7 @@ export class QciOpenEventService {
         endTime: saved.endTime,
         location: saved.online ? 'Online event' : saved.location,
         capacity: saved.capacity,
+        token: endorseToken,
       })
       .catch((e: Error) =>
         this.logger.warn(`Open-event endorsement email failed: ${e.message}`),
@@ -265,8 +274,7 @@ export class QciOpenEventService {
       startTime: e.startTime,
       endTime: e.endTime,
       location: e.online ? 'Online event' : e.location,
-      joinCode:
-        e.stage === 'draft' || e.stage === 'endorse' ? null : e.joinCode,
+      joinCode: qciPreOpen(e.stage) ? null : e.joinCode,
       capacity: e.capacity,
       registered: counts.get(e.id) ?? 0,
     });
@@ -283,7 +291,7 @@ export class QciOpenEventService {
     const reg = await this.regRepo.findOne({
       where: { eventId: event.id, studentUserId: viewer.id },
     });
-    if (!reg || event.stage === 'draft' || event.stage === 'endorse') {
+    if (!reg || qciPreOpen(event.stage)) {
       throw new ForbiddenException('You do not have access to this event.');
     }
     return this.joinView(event, viewer.id);
@@ -334,36 +342,118 @@ export class QciOpenEventService {
 
   async endorse(viewer: Viewer, id: string, dto: EndorseQciOpenEventDto) {
     const event = await this.loadAsFaculty(viewer, id);
+    await this.decideEndorsement(event, viewer.id, dto);
+    return this.facultyView(await this.loadEvent(event.id));
+  }
+
+  /* ---------------- faculty: the no-sign-in link in the endorsement email ---------------- */
+
+  /**
+   * The email link (48-hex token): the coordinating faculty member reads the event and endorses it,
+   * asks for changes, or rejects it without signing in. Once decided, the link only says what
+   * happened (no event details), like the host link.
+   */
+  async endorseLinkView(token: string) {
+    const event = await this.loadByEndorseToken(token);
+    if (event.stage !== 'endorse') {
+      const last = [...(event.history ?? [])]
+        .reverse()
+        .find((h) =>
+          ['endorsed', 'returned', 'rejected', 'withdrawn'].includes(h.action),
+        );
+      const outcome =
+        event.stage === 'rejected'
+          ? 'rejected'
+          : event.stage === 'draft'
+            ? last?.action === 'returned'
+              ? 'returned'
+              : 'withdrawn'
+            : 'endorsed';
+      return {
+        stage: event.stage,
+        outcome,
+        title: event.title,
+        eventDate: event.eventDate,
+        facultyName: event.facultyName,
+        note:
+          outcome === 'returned' || outcome === 'rejected'
+            ? event.facultyNote
+            : '',
+        event: null,
+      };
+    }
+    return {
+      stage: event.stage,
+      outcome: null,
+      title: event.title,
+      eventDate: event.eventDate,
+      facultyName: event.facultyName,
+      note: '',
+      event: this.publicEvent(event, { includeJoin: false }),
+    };
+  }
+
+  async endorseLinkDecide(token: string, dto: EndorseQciOpenEventDto) {
+    const event = await this.loadByEndorseToken(token);
+    if (event.stage !== 'endorse') {
+      throw new BadRequestException(
+        'This event is not waiting for endorsement any more.',
+      );
+    }
+    // The link acts as the faculty account the event was sent to (still checked as active).
+    const faculty = await this.facultyAccountFor(event.facultyEmail);
+    if (!faculty) {
+      throw new ForbiddenException(
+        'This faculty account is no longer active on CIEL PK.',
+      );
+    }
+    await this.decideEndorsement(event, faculty.id, dto);
+    return this.endorseLinkView(token);
+  }
+
+  /** Endorse, ask for changes (back to a draft), or reject (final). Shared by the dashboard and the email link. */
+  private async decideEndorsement(
+    event: QciOpenEvent,
+    actorId: string,
+    dto: EndorseQciOpenEventDto,
+  ) {
     if (event.stage !== 'endorse') {
       throw new BadRequestException(
         'This event is not waiting for endorsement.',
       );
     }
     const note = String(dto.note ?? '').trim();
-    if (dto.action === 'return') {
+    if (dto.action === 'return' || dto.action === 'reject') {
+      const reject = dto.action === 'reject';
       if (!note) {
         throw new BadRequestException(
-          'Add a short note so the lead knows what to change.',
+          reject
+            ? 'Add a short reason so the lead knows why.'
+            : 'Add a short note so the lead knows what to change.',
         );
       }
       const moved = await this.moveStage(
         event.id,
         'endorse',
-        { stage: 'draft', facultyNote: note.slice(0, 400) },
-        this.entry('returned', viewer.id, note),
+        {
+          stage: reject ? 'rejected' : 'draft',
+          facultyNote: note.slice(0, 400),
+        },
+        this.entry(reject ? 'rejected' : 'returned', actorId, note),
       );
       if (!moved) {
         throw new ConflictException(
           'This event was changed at the same time. Refresh and try again.',
         );
       }
-      const saved = await this.loadEvent(event.id);
       await this.notify(
         event.leadUserId,
-        'Open event sent back',
-        `${event.facultyName || 'Faculty'} sent "${event.title}" back: ${note}`,
+        reject ? 'Open event not endorsed' : 'Open event sent back',
+        reject
+          ? `${event.facultyName || 'Faculty'} did not endorse "${event.title}": ${note}`
+          : `${event.facultyName || 'Faculty'} sent "${event.title}" back: ${note}`,
       );
-      return this.facultyView(saved);
+      return;
     }
     if (event.eventDate && event.eventDate < pktToday()) {
       throw new BadRequestException(
@@ -378,10 +468,10 @@ export class QciOpenEventService {
       {
         stage: 'open',
         endorsedAt: new Date(),
-        endorsedByUserId: viewer.id,
+        endorsedByUserId: actorId,
         facultyNote: '',
       },
-      this.entry('endorsed', viewer.id, note || undefined),
+      this.entry('endorsed', actorId, note || undefined),
     );
     if (!moved) {
       throw new ConflictException(
@@ -393,13 +483,11 @@ export class QciOpenEventService {
       isLead: true,
       consent: true,
     });
-    const saved = await this.loadEvent(event.id);
     await this.notify(
       event.leadUserId,
       'Registration is open',
       `${event.facultyName || 'Faculty'} endorsed "${event.title}". Share the join link with students.`,
     );
-    return this.facultyView(saved);
   }
 
   /* ---------------- students: join and register ---------------- */
@@ -408,6 +496,11 @@ export class QciOpenEventService {
     const event = await this.loadByCode(rawCode);
     if (event.stage === 'draft') {
       throw new NotFoundException('This join link is not active yet.');
+    }
+    if (event.stage === 'rejected') {
+      throw new NotFoundException(
+        'Faculty did not endorse this event, so it is not open for registration.',
+      );
     }
     return this.joinView(event, viewer.id);
   }
@@ -579,7 +672,7 @@ export class QciOpenEventService {
   /** A student's scan: check in or out with the live code; a walk-in registers in the same step. */
   async check(viewer: Viewer, id: string, dto: CheckQciOpenEventDto) {
     const event = await this.loadEvent(id);
-    if (['draft', 'endorse', 'open'].includes(event.stage)) {
+    if (qciPreOpen(event.stage) || event.stage === 'open') {
       throw new BadRequestException('Check-in has not started yet.');
     }
     if (event.stage !== 'live') {
@@ -1621,17 +1714,14 @@ export class QciOpenEventService {
     if (event.stage === 'draft' && !event.sentAt) {
       throw new NotFoundException('This event has not been sent yet.');
     }
-    const roster =
-      event.stage === 'draft' || event.stage === 'endorse'
-        ? []
-        : await this.roster(event);
+    const roster = qciPreOpen(event.stage) ? [] : await this.roster(event);
     const record = this.ended(event)
       ? await this.recordOf(event, roster)
       : null;
     return {
       role: 'ciel' as const,
       event: this.publicEvent(event, {
-        includeJoin: event.stage !== 'draft' && event.stage !== 'endorse',
+        includeJoin: !qciPreOpen(event.stage),
       }),
       facultyEmail: event.facultyEmail,
       hostEmail: event.hostEmail,
@@ -1655,14 +1745,11 @@ export class QciOpenEventService {
   /* ---------------- views ---------------- */
 
   private async leadView(event: QciOpenEvent) {
-    const roster =
-      event.stage === 'draft' || event.stage === 'endorse'
-        ? []
-        : await this.roster(event);
+    const roster = qciPreOpen(event.stage) ? [] : await this.roster(event);
     return {
       role: 'lead' as const,
       event: this.publicEvent(event, {
-        includeJoin: event.stage !== 'draft' && event.stage !== 'endorse',
+        includeJoin: !qciPreOpen(event.stage),
       }),
       facultyNote: event.facultyNote,
       registered: roster.length,
@@ -1681,10 +1768,7 @@ export class QciOpenEventService {
   }
 
   private async facultyView(event: QciOpenEvent) {
-    const roster =
-      event.stage === 'endorse' || event.stage === 'draft'
-        ? []
-        : await this.roster(event);
+    const roster = qciPreOpen(event.stage) ? [] : await this.roster(event);
     const record = this.ended(event)
       ? await this.recordOf(event, roster)
       : null;
@@ -1718,8 +1802,10 @@ export class QciOpenEventService {
     return {
       role: 'faculty' as const,
       event: this.publicEvent(event, {
-        includeJoin: event.stage !== 'draft' && event.stage !== 'endorse',
+        includeJoin: !qciPreOpen(event.stage),
       }),
+      // The faculty member's own note (sent back or rejected), shown back to them.
+      facultyNote: event.facultyNote ?? '',
       registered: roster.length,
       roster,
       ...this.summaryOf(event, roster),
@@ -1750,9 +1836,10 @@ export class QciOpenEventService {
     const registered = count.get(event.id) ?? 0;
     const mine = reg && reg.status === 'registered' ? reg : null;
     // Summary counts from check-in on (the roster itself is never sent to a student).
-    const counted = ['draft', 'endorse', 'open'].includes(event.stage)
-      ? []
-      : await this.roster(event);
+    const counted =
+      qciPreOpen(event.stage) || event.stage === 'open'
+        ? []
+        : await this.roster(event);
     return {
       role: 'student' as const,
       ...this.summaryOf(event, counted),
@@ -1905,7 +1992,7 @@ export class QciOpenEventService {
     r: QciOpenEventRegistration,
     dups: Set<string> = new Set(),
   ) {
-    const ended = !['draft', 'endorse', 'open', 'live'].includes(event.stage);
+    const ended = qciEndedStage(event.stage);
     const out = r.checkOutAt ?? r.adjustedOutAt ?? null;
     const flags = attendanceFlags(
       {
@@ -1960,7 +2047,7 @@ export class QciOpenEventService {
   }
 
   private ended(event: QciOpenEvent) {
-    return !['draft', 'endorse', 'open', 'live'].includes(event.stage);
+    return qciEndedStage(event.stage);
   }
 
   /**
@@ -2274,6 +2361,26 @@ export class QciOpenEventService {
     return new ConflictException(
       'This event was changed at the same time. Refresh and try again.',
     );
+  }
+
+  private async loadByEndorseToken(token: string) {
+    const clean = String(token ?? '')
+      .trim()
+      .toLowerCase();
+    if (!/^[0-9a-f]{48}$/.test(clean)) {
+      throw new NotFoundException(
+        'This link is not valid. A newer email may have replaced it.',
+      );
+    }
+    const row = await this.eventRepo.findOne({
+      where: { endorseToken: clean },
+    });
+    if (!row) {
+      throw new NotFoundException(
+        'This link is not valid. A newer email may have replaced it.',
+      );
+    }
+    return row;
   }
 
   private async loadByHostToken(token: string) {

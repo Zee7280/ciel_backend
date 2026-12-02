@@ -406,4 +406,143 @@ describe('QciOpenEventService (phase 1: create → endorse → register)', () =>
   });
 });
 
+describe('QciOpenEventService: faculty decides from the email link (no sign-in)', () => {
+  const tokenOf = (mail: { sendQciOpenEventEndorsementRequest: jest.Mock }) =>
+    (
+      mail.sendQciOpenEventEndorsementRequest.mock.calls.at(-1) as [
+        { token: string },
+      ]
+    )[0].token;
+
+  it('each send emails a fresh 48-hex link; the page shows the event (no emails) and endorsing opens registration as that faculty', async () => {
+    const { service, mail, events, regs } = setup();
+    const d = await service.createDraft({ id: 'lead' }, complete());
+    await service.sendToFaculty({ id: 'lead' }, d.event.id);
+    const token = tokenOf(mail);
+    expect(token).toMatch(/^[0-9a-f]{48}$/);
+    const page = await service.endorseLinkView(token.toUpperCase());
+    expect(page.stage).toBe('endorse');
+    expect(page.event?.title).toBe('Campus Tree Plantation Drive');
+    expect(page.event?.joinCode).toBeNull();
+    expect(JSON.stringify(page)).not.toMatch(/sana@uni|ayesha@uni/i);
+    const done = await service.endorseLinkDecide(token, { action: 'endorse' });
+    expect(done).toMatchObject({
+      stage: 'open',
+      outcome: 'endorsed',
+      event: null,
+    });
+    expect(events[0].endorsedByUserId).toBe('fac');
+    expect(regs).toEqual([
+      expect.objectContaining({ studentUserId: 'lead', isLead: true }),
+    ]);
+    // The link now only says what happened, and cannot act twice.
+    await expect(
+      service.endorseLinkDecide(token, { action: 'reject', note: 'x' }),
+    ).rejects.toThrow('not waiting for endorsement');
+  });
+
+  it('ask for changes needs a note and returns a draft; the resend gets a new link and the old one stops working', async () => {
+    const { service, mail, notifications } = setup();
+    const d = await service.createDraft({ id: 'lead' }, complete());
+    await service.sendToFaculty({ id: 'lead' }, d.event.id);
+    const first = tokenOf(mail);
+    await expect(
+      service.endorseLinkDecide(first, { action: 'return', note: ' ' }),
+    ).rejects.toThrow('Add a short note so the lead knows what to change.');
+    const back = await service.endorseLinkDecide(first, {
+      action: 'return',
+      note: 'Please move it to Saturday',
+    });
+    expect(back).toMatchObject({
+      stage: 'draft',
+      outcome: 'returned',
+      note: 'Please move it to Saturday',
+    });
+    expect(notifications.createNotification).toHaveBeenCalledWith(
+      'lead',
+      expect.objectContaining({ title: 'Open event sent back' }),
+    );
+    await service.sendToFaculty({ id: 'lead' }, d.event.id);
+    const second = tokenOf(mail);
+    expect(second).not.toBe(first);
+    await expect(service.endorseLinkView(first)).rejects.toThrow('not valid');
+    expect((await service.endorseLinkView(second)).stage).toBe('endorse');
+  });
+
+  it('reject needs a reason and is final: no resend, no join, the lead is told why and may delete it', async () => {
+    const { service, mail, events, notifications, regs } = setup();
+    const d = await service.createDraft({ id: 'lead' }, complete());
+    await service.sendToFaculty({ id: 'lead' }, d.event.id);
+    const token = tokenOf(mail);
+    await expect(
+      service.endorseLinkDecide(token, { action: 'reject' }),
+    ).rejects.toThrow('Add a short reason so the lead knows why.');
+    const out = await service.endorseLinkDecide(token, {
+      action: 'reject',
+      note: 'Not a university activity',
+    });
+    expect(out).toMatchObject({
+      stage: 'rejected',
+      outcome: 'rejected',
+      note: 'Not a university activity',
+    });
+    expect(regs).toEqual([]);
+    expect(notifications.createNotification).toHaveBeenCalledWith(
+      'lead',
+      expect.objectContaining({ title: 'Open event not endorsed' }),
+    );
+    const told = (
+      notifications.createNotification.mock.calls as Array<
+        [string, { title: string; message: string }]
+      >
+    ).find((c) => c[1].title === 'Open event not endorsed');
+    expect(told?.[1].message).toContain('Not a university activity');
+    const lead = await service.getForStudent({ id: 'lead' }, d.event.id);
+    if (lead.role !== 'lead') throw new Error('expected the lead view');
+    expect(lead.event.stage).toBe('rejected');
+    expect(lead.event.joinCode).toBeNull();
+    expect(lead.facultyNote).toBe('Not a university activity');
+    expect(lead.trail?.[0]).toMatchObject({
+      who: 'Dr. Sana Malik',
+      what: 'did not endorse the event',
+    });
+    await expect(
+      service.sendToFaculty({ id: 'lead' }, d.event.id),
+    ).rejects.toThrow('already been sent');
+    await expect(
+      service.saveDraft({ id: 'lead' }, d.event.id, { title: 'x' }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.joinPreview({ id: 's1' }, events[0].joinCode as string),
+    ).rejects.toThrow('did not endorse');
+    expect(await service.deleteDraft({ id: 'lead' }, d.event.id)).toEqual({
+      deleted: true,
+    });
+  });
+
+  it('the dashboard can reject too; a bad or unknown link, or an inactive faculty account, decides nothing', async () => {
+    const { service, mail, events } = setup();
+    const d = await service.createDraft({ id: 'lead' }, complete());
+    await service.sendToFaculty({ id: 'lead' }, d.event.id);
+    const token = tokenOf(mail);
+    await expect(service.endorseLinkView('nope')).rejects.toThrow('not valid');
+    await expect(
+      service.endorseLinkDecide('a'.repeat(48), { action: 'endorse' }),
+    ).rejects.toThrow('not valid');
+    events[0].facultyEmail = 'gone@uni.edu.pk';
+    await expect(
+      service.endorseLinkDecide(token, { action: 'endorse' }),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(events[0].stage).toBe('endorse');
+    events[0].facultyEmail = 'sana@uni.edu.pk';
+    const v = await service.endorse({ id: 'fac' }, d.event.id, {
+      action: 'reject',
+      note: 'Duplicate of last week’s drive',
+    });
+    expect(v.event.stage).toBe('rejected');
+    expect(v.facultyNote).toBe('Duplicate of last week’s drive');
+    expect((await service.endorseLinkView(token)).outcome).toBe('rejected');
+  });
+});
+
 export type _Unused = QciOpenEvent | QciOpenEventRegistration;

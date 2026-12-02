@@ -51,10 +51,11 @@ export class SaveQciOpenEventDto {
 }
 
 export class EndorseQciOpenEventDto {
-  @IsIn(['endorse', 'return'])
-  action: 'endorse' | 'return';
+  /** endorse: registration opens. return: back to the lead to revise. reject: final, never opens. */
+  @IsIn(['endorse', 'return', 'reject'])
+  action: 'endorse' | 'return' | 'reject';
 
-  /** Needed when the event goes back to the lead. */
+  /** Needed when the event goes back to the lead or is rejected. */
   @IsOptional()
   @IsString()
   @MaxLength(400)

@@ -746,14 +746,31 @@ export class MailService {
     endTime: string;
     location: string;
     capacity: number;
+    /** No-sign-in link token; without it the email links to the faculty dashboard (sign-in). */
+    token?: string;
   }) {
     const from =
       this.configService.get<string>('MAIL_FROM') ||
       'CIEL <no-reply@cielpk.com>';
     const e = (v: string) => this.escHtmlPlain(v);
-    const link = this.buildFrontendLink('/dashboard/faculty/quick-work', {
+    const dashboard = this.buildFrontendLink('/dashboard/faculty/quick-work', {
       event: input.eventId,
     });
+    // With a token every button opens the no-sign-in page (the choice is confirmed there, so a
+    // mail scanner opening the links decides nothing). Without one: the dashboard, as before.
+    const tokenPath = input.token
+      ? `/qci/endorse/${encodeURIComponent(input.token)}`
+      : '';
+    const link = tokenPath ? this.buildFrontendLink(tokenPath, {}) : dashboard;
+    const revise = tokenPath
+      ? this.buildFrontendLink(tokenPath, { do: 'revise' })
+      : dashboard;
+    const reject = tokenPath
+      ? this.buildFrontendLink(tokenPath, { do: 'reject' })
+      : dashboard;
+    const footer = tokenPath
+      ? `No sign-in needed: this link is for you only, so please do not forward this email. You can also decide from your <a href="${dashboard}" style="color: #2f3a8f;">CIEL PK faculty dashboard</a>.`
+      : 'Sign in with this email address to see the event.';
     const html = `
       <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #e0e0e0; border-radius: 10px;">
         <h2 style="color: #2f3a8f;">Endorse an open event</h2>
@@ -768,7 +785,12 @@ export class MailService {
         <div style="text-align: center; margin: 26px 0 12px 0;">
           <a href="${link}" style="background-color: #2f3a8f; color: white; padding: 12px 25px; text-decoration: none; border-radius: 5px; font-weight: bold;">Review and endorse</a>
         </div>
-        <p style="font-size: 12px; color: #999; margin-top: 24px;">Sign in with this email address to see the event.</p>
+        ${
+          tokenPath
+            ? `<p style="text-align: center; font-size: 14px; margin: 14px 0 0 0;"><a href="${revise}" style="color: #2f3a8f; font-weight: bold;">Ask for changes</a>&nbsp;&nbsp;·&nbsp;&nbsp;<a href="${reject}" style="color: #b42318; font-weight: bold;">Reject</a></p>`
+            : ''
+        }
+        <p style="font-size: 12px; color: #999; margin-top: 24px;">${footer}</p>
       </div>
     `;
     await this.sendMailReliable({

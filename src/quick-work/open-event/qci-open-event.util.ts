@@ -16,7 +16,9 @@ export type QciOpenEventStage =
   | 'faculty'
   | 'host'
   | 'ciel'
-  | 'approved';
+  | 'approved'
+  /** Faculty declined to endorse it. Final: registration never opens and it cannot be sent again. */
+  | 'rejected';
 
 export const QCI_OPEN_EVENT_STAGES: readonly QciOpenEventStage[] = [
   'draft',
@@ -28,6 +30,7 @@ export const QCI_OPEN_EVENT_STAGES: readonly QciOpenEventStage[] = [
   'host',
   'ciel',
   'approved',
+  'rejected',
 ];
 
 export const QCI_OPEN_EVENT_MAX = {
@@ -227,16 +230,14 @@ export function openEventErrors(
   ) {
     e.push('The coordinating faculty email cannot be a participant’s email.');
   }
-  // The host confirms the event independently, so it cannot be the lead's or the faculty's email.
+  // The lead cannot confirm their own event as its host. The coordinating faculty may also be
+  // the host contact (e.g. a university society), so the faculty's email is allowed here.
   if (
     v.hostEmail.trim() &&
-    [leadEmail, v.facultyEmail]
-      .filter((x) => String(x ?? '').trim())
-      .some((x) => normalizeEmail(x) === normalizeEmail(v.hostEmail))
+    String(leadEmail ?? '').trim() &&
+    normalizeEmail(leadEmail) === normalizeEmail(v.hostEmail)
   ) {
-    e.push(
-      'The host email must be the host organisation’s, not yours or the faculty’s.',
-    );
+    e.push('The host email must be the host organisation’s, not yours.');
   }
   return e;
 }
@@ -288,6 +289,9 @@ export function registrationBlock(input: {
 }): string | null {
   if (input.stage === 'draft' || input.stage === 'endorse') {
     return 'Registration opens once faculty endorses the event.';
+  }
+  if (input.stage === 'rejected') {
+    return 'Faculty did not endorse this event, so registration will not open.';
   }
   if (input.stage !== 'open') return 'Registration for this event has closed.';
   const end = pktInstant(input.eventDate, input.endTime);
@@ -658,6 +662,8 @@ export function qciTrail(
         return [faculty, 'sent the event back to the lead'];
       case 'endorsed':
         return [faculty, 'endorsed the event; registration opened'];
+      case 'rejected':
+        return [faculty, 'did not endorse the event'];
       case 'checkin-started':
         return [lead, 'opened check-in'];
       case 'checkout-extended':
@@ -694,4 +700,14 @@ export function qciTrail(
     if (l) out.push({ who: l[0], what: l[1], at: h.at });
   }
   return out.reverse();
+}
+
+/** Before registration opens (no join code, no roster): draft, waiting for faculty, or rejected. */
+export function qciPreOpen(stage: QciOpenEventStage): boolean {
+  return stage === 'draft' || stage === 'endorse' || stage === 'rejected';
+}
+
+/** After the event (record, proof and review): every stage from the proof window on. */
+export function qciEndedStage(stage: QciOpenEventStage): boolean {
+  return !['draft', 'endorse', 'open', 'live', 'rejected'].includes(stage);
 }

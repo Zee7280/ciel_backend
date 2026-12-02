@@ -19,6 +19,8 @@ import {
   openEventErrors,
   pktInstant,
   pktToday,
+  qciEndedStage,
+  qciPreOpen,
   qciTrail,
   registrationBlock,
   scanWindowError,
@@ -170,6 +172,35 @@ describe('QCI open event rules', () => {
     expect(r({ stage: 'live' })).toBe(
       'Registration for this event has closed.',
     );
+    expect(r({ stage: 'rejected' })).toBe(
+      'Faculty did not endorse this event, so registration will not open.',
+    );
+  });
+
+  it('a rejected event is pre-open (no join code, no roster) and never counts as ended', () => {
+    expect(
+      ['draft', 'endorse', 'rejected'].map((s) => qciPreOpen(s as never)),
+    ).toEqual([true, true, true]);
+    expect(qciPreOpen('open')).toBe(false);
+    expect(qciEndedStage('rejected')).toBe(false);
+    expect(qciEndedStage('live')).toBe(false);
+    expect(qciEndedStage('proof')).toBe(true);
+    expect(
+      qciTrail(
+        [{ action: 'rejected', at: '2026-12-02T08:00:00Z', note: 'x' }],
+        {
+          lead: 'Ayesha',
+          faculty: 'Dr. Sana',
+          host: '',
+        },
+      ),
+    ).toEqual([
+      {
+        who: 'Dr. Sana',
+        what: 'did not endorse the event',
+        at: '2026-12-02T08:00:00Z',
+      },
+    ]);
   });
 });
 
@@ -430,9 +461,8 @@ describe('phase 3: record, review and credit rules', () => {
 });
 
 describe('design review fixes', () => {
-  it('the host email cannot be the lead’s or the faculty’s own email', () => {
-    const msg =
-      'The host email must be the host organisation’s, not yours or the faculty’s.';
+  it('the host email cannot be the lead’s own email; it may be the faculty’s', () => {
+    const msg = 'The host email must be the host organisation’s, not yours.';
     const fac = base({ host: 'Green Society', hostEmail: 'Sana@Uni.example' });
     expect(
       openEventErrors(
@@ -440,7 +470,7 @@ describe('design review fixes', () => {
         '2026-12-01',
         'lead@university.edu.pk',
       ),
-    ).toContain(msg);
+    ).not.toContain(msg);
     expect(
       openEventErrors(
         base({ host: 'Green Society', hostEmail: 'lead@university.edu.pk' }),

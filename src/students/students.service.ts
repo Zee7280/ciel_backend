@@ -53,6 +53,7 @@ import {
   resolveParticipationPhase,
 } from './participation-phase.util';
 import {
+  LINE_STATUS,
   OpportunityWorkflowService,
   WORKFLOW_STAGE,
 } from '../opportunities/opportunity-workflow.service';
@@ -2510,9 +2511,21 @@ export class StudentsService {
       );
     }
 
+    // Same "returned for revision" rule as the generic edit route (OpportunitiesService.update):
+    // a row whose status or a reviewer line says revision is resubmitted even when its
+    // workflowStage was left on another value, otherwise the student's save never reaches any
+    // reviewer's queue again.
+    const returnedForRevision =
+      opportunity.workflowStage === WORKFLOW_STAGE.REVISION ||
+      (opportunity.workflowStage !== WORKFLOW_STAGE.LIVE &&
+        (String(opportunity.status || '').toLowerCase() === 'revision' ||
+          opportunity.facultyApprovalStatus ===
+            LINE_STATUS.REVISION_REQUESTED ||
+          opportunity.partnerApprovalStatus ===
+            LINE_STATUS.REVISION_REQUESTED ||
+          opportunity.adminApprovalStatus === LINE_STATUS.REVISION_REQUESTED));
     const resubmitSnapshot =
-      opportunity.isStudentCreated &&
-      opportunity.workflowStage === WORKFLOW_STAGE.REVISION
+      opportunity.isStudentCreated && returnedForRevision
         ? this.opportunitiesService.snapshotStudentOpportunityResubmit(
             opportunity,
           )

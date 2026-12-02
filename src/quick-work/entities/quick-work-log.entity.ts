@@ -165,6 +165,11 @@ export class QuickWorkLog {
   @Column({ type: 'jsonb', default: () => "'[]'" })
   history: QuickWorkHistoryEntry[];
 
+  /** Set when this approved log carries the credited hours of a QCI open event. */
+  @Index()
+  @Column({ type: 'uuid', nullable: true })
+  openEventId?: string | null;
+
   @OneToMany(() => QuickWorkParticipant, (p) => p.log, { cascade: false })
   participants: QuickWorkParticipant[];
 

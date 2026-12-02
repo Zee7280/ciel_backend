@@ -779,6 +779,92 @@ export class MailService {
     });
   }
 
+  /** QCI open event: the lead submitted the event record; the coordinating faculty reviews it. */
+  async sendQciOpenEventRecordReady(input: {
+    to: string;
+    facultyName: string;
+    leadName: string;
+    eventId: string;
+    title: string;
+    eventDate: string;
+    attended: number;
+    exceptions: number;
+    sample: number;
+  }) {
+    const from =
+      this.configService.get<string>('MAIL_FROM') ||
+      'CIEL <no-reply@cielpk.com>';
+    const e = (v: string) => this.escHtmlPlain(v);
+    const link = this.buildFrontendLink('/dashboard/faculty/quick-work', {
+      event: input.eventId,
+    });
+    const html = `
+      <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #e0e0e0; border-radius: 10px;">
+        <h2 style="color: #2f3a8f;">Review an open event record</h2>
+        <p>Dear ${e(input.facultyName) || 'faculty member'},</p>
+        <p>${e(input.leadName)} submitted the record of <strong>${e(input.title)}</strong> (${e(input.eventDate)}). You review the event once, the ${input.exceptions} exceptions the lead resolved, and a random sample of ${input.sample} auto-verified students. ${input.attended} students attended.</p>
+        <div style="text-align: center; margin: 26px 0 12px 0;">
+          <a href="${link}" style="background-color: #2f3a8f; color: white; padding: 12px 25px; text-decoration: none; border-radius: 5px; font-weight: bold;">Review the record</a>
+        </div>
+        <p style="font-size: 12px; color: #999; margin-top: 24px;">Hours count only after your approval and CIEL PK final approval.</p>
+      </div>
+    `;
+    await this.sendMailReliable({
+      from,
+      to: input.to,
+      subject: `Review open event record: ${input.title}`.slice(0, 180),
+      html,
+    });
+  }
+
+  /**
+   * QCI open event: the named host organisation confirms the event took place, through a secure
+   * link and a one-time code. No account needed.
+   */
+  async sendQciOpenEventHostConfirm(input: {
+    to: string;
+    host: string;
+    title: string;
+    eventDate: string;
+    location: string;
+    leadName: string;
+    facultyName: string;
+    token: string;
+    code: string;
+  }) {
+    const from =
+      this.configService.get<string>('MAIL_FROM') ||
+      'CIEL <no-reply@cielpk.com>';
+    const e = (v: string) => this.escHtmlPlain(v);
+    const link = this.buildFrontendLink(
+      `/qci/host/${encodeURIComponent(input.token)}`,
+      {},
+    );
+    const html = `
+      <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #e0e0e0; border-radius: 10px;">
+        <h2 style="color: #2f3a8f;">Please confirm a community event</h2>
+        <p>Dear ${e(input.host) || 'host'},</p>
+        <p>Students led by ${e(input.leadName)}, with ${e(input.facultyName)} as coordinating faculty, recorded a community event with your organisation as host. Please confirm it took place.</p>
+        <table style="width: 100%; border-collapse: collapse; font-size: 14px; margin: 12px 0;">
+          <tr><td style="padding: 4px 0; color: #666;">Event</td><td style="padding: 4px 0;"><strong>${e(input.title)}</strong></td></tr>
+          <tr><td style="padding: 4px 0; color: #666;">Date</td><td style="padding: 4px 0;">${e(input.eventDate)}</td></tr>
+          <tr><td style="padding: 4px 0; color: #666;">Venue</td><td style="padding: 4px 0;">${e(input.location)}</td></tr>
+        </table>
+        <p style="font-size: 15px;">Your one-time code: <strong style="font-size: 20px; letter-spacing: 3px;">${e(input.code)}</strong></p>
+        <div style="text-align: center; margin: 26px 0 12px 0;">
+          <a href="${link}" style="background-color: #2f3a8f; color: white; padding: 12px 25px; text-decoration: none; border-radius: 5px; font-weight: bold;">Confirm the event</a>
+        </div>
+        <p style="font-size: 12px; color: #999; margin-top: 24px;">The code works for 7 days. If you did not host this event, ignore this email; nothing is confirmed without the code.</p>
+      </div>
+    `;
+    await this.sendMailReliable({
+      from,
+      to: input.to,
+      subject: `Confirm community event: ${input.title}`.slice(0, 180),
+      html,
+    });
+  }
+
   /**
    * Sent to a partner contact after they approved, asked for changes on, or declined an opportunity
    * from their public review link: invites them to register so they can follow it with an account.

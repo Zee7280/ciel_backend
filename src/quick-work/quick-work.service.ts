@@ -1305,6 +1305,13 @@ export class QuickWorkService {
           certificates === 1 ? '' : 's'
         }. Confirm to delete it anyway.`,
       );
+    // An open event's log is the event's credit record: deleting it here would leave the event
+    // showing hours that no longer exist.
+    if (log.openEventId) {
+      throw new ConflictException(
+        'This log holds the hours of a QCI open event. It cannot be deleted here.',
+      );
+    }
     if (log.status === 'approved' && !confirmApproved) throw refuse();
 
     // Conditional on the status so a log approved a moment ago is never deleted unconfirmed.
@@ -1519,8 +1526,7 @@ export class QuickWorkService {
 
   /** Same-student overlap across quick-work logs and structured attendance, plus the daily cap. */
   private async claimErrors(log: QuickWorkLog): Promise<string[]> {
-    const errors: string[] = [];
-    if (!log.activityDate) return errors;
+    if (!log.activityDate) return [];
     // Only the lead and teammates who confirmed: one who has not answered is not credited, so their
     // other logs are no reason to hold this one back.
     const credited = log.participants.filter(
@@ -1529,7 +1535,40 @@ export class QuickWorkService {
         attendanceMinutes(p) > 0 &&
         (p.isLead || p.joinStatus === 'joined'),
     );
-    if (!credited.length) return errors;
+    const byUser = await this.claimConflicts(
+      log.activityDate,
+      credited,
+      log.id,
+    );
+    return credited.flatMap((p) => byUser.get(p.userId) ?? []);
+  }
+
+  /**
+   * Per student: the reasons this time would be claimed twice (an overlapping pending or approved
+   * quick-work log, the nine-hour daily cap, or structured attendance at the same time). Also used
+   * by the QCI open event before it credits hours, so the same rules apply everywhere.
+   */
+  async claimConflicts(
+    activityDate: string,
+    credited: Array<{
+      userId: string;
+      name: string;
+      email: string;
+      startTime: string | null;
+      endTime: string | null;
+      present: boolean;
+      breakMinutes: number;
+    }>,
+    excludeLogId: string | null,
+    /** Which other logs count as a claim. Open-event credit counts approved logs only. */
+    statuses: readonly string[] = QUICK_WORK_CLAIMING,
+  ): Promise<Map<string, string[]>> {
+    const out = new Map<string, string[]>();
+    if (!credited.length || !activityDate) return out;
+    const log = {
+      id: excludeLogId ?? '00000000-0000-0000-0000-000000000000',
+      activityDate,
+    };
     // Two queries for the whole team (a log may have hundreds of members), grouped per student.
     const userIds = [...new Set(credited.map((p) => p.userId))];
     const [otherRows, structuredRows] = await Promise.all([
@@ -1549,7 +1588,7 @@ export class QuickWorkService {
         .andWhere('log.id <> :logId', { logId: log.id })
         .andWhere('log.activityDate = :date', { date: log.activityDate })
         .andWhere('log.status IN (:...statuses)', {
-          statuses: [...QUICK_WORK_CLAIMING],
+          statuses: [...statuses],
         })
         .getMany(),
       this.attendanceRepo
@@ -1586,6 +1625,7 @@ export class QuickWorkService {
     );
 
     for (const p of credited) {
+      const errors: string[] = [];
       const who = p.name || p.email;
       const others = othersByUser.get(p.userId) ?? [];
       if (
@@ -1612,8 +1652,9 @@ export class QuickWorkService {
           `${who} already logged structured community service attendance at this time. Do not count the same activity twice.`,
         );
       }
+      if (errors.length) out.set(p.userId, errors);
     }
-    return errors;
+    return out;
   }
 
   /**
@@ -1837,6 +1878,21 @@ export class QuickWorkService {
    * statement for the whole team; an ID is never replaced once issued. Never fails the caller: a
    * student whose ID could not be issued gets it the next time they open Quick Impact Log.
    */
+  /**
+   * After an open event's credit log is created (already approved): its public record ID and the
+   * students' certificates, as a normal final approval issues them. Never throws.
+   */
+  async afterOpenEventCredited(logId: string): Promise<void> {
+    try {
+      await this.recordIds?.issueSafely('quick_impact', logId);
+      await this.issueCertificates(await this.loadLog(logId));
+    } catch (e) {
+      this.logger.warn(
+        `Open-event credit follow-up failed for ${logId}: ${(e as Error).message}`,
+      );
+    }
+  }
+
   private async issueCertificates(log: QuickWorkLog): Promise<void> {
     if (log.status !== 'approved') return;
     const missing = (log.participants ?? []).filter(
@@ -2029,6 +2085,17 @@ export class QuickWorkService {
       certificate: viewerCode ? { code: viewerCode } : null,
       participants,
     };
+    // An open event's credit log lists hundreds of students: each student sees only their own row,
+    // and never the faculty or host email (the open-event pages hide them too).
+    if (log.openEventId && viewerId != null) {
+      return {
+        ...view,
+        facultyEmail: '',
+        hostEmail: '',
+        hostContact: '',
+        participants: participants.filter((p) => p.userId === viewerId),
+      };
+    }
     const me =
       viewerId != null
         ? (log.participants ?? []).find((p) => p.userId === viewerId)

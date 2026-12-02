@@ -18,7 +18,9 @@ import {
 } from './open-event/qci-open-event.entity';
 import { QciOpenEventService } from './open-event/qci-open-event.service';
 import {
+  AdminQciOpenEventController,
   FacultyQciOpenEventController,
+  PublicQciHostController,
   QciOpenEventController,
 } from './open-event/qci-open-event.controller';
 import {
@@ -54,6 +56,8 @@ import {
     QuickWorkFacultyEmailReviewController,
     QciOpenEventController,
     FacultyQciOpenEventController,
+    AdminQciOpenEventController,
+    PublicQciHostController,
     QuickWorkController,
     FacultyQuickWorkController,
     AdminQuickWorkController,

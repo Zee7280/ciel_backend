@@ -17,9 +17,18 @@ import { UserRole } from '../../users/enums/user-role.enum';
 import { SubscriptionActiveGuard } from '../../student-subscription/subscription-active.guard';
 import { QciOpenEventService } from './qci-open-event.service';
 import {
+  CheckQciOpenEventDto,
   EndorseQciOpenEventDto,
+  MarshalQciOpenEventDto,
+  QciDecisionsDto,
+  QciFacultyRejectDto,
+  QciHostConfirmDto,
+  QciPresignDto,
+  QciProofDto,
+  QciReviewDto,
   RegisterQciOpenEventDto,
   SaveQciOpenEventDto,
+  SaveQciRecordDto,
 } from './qci-open-event.dto';
 
 type AuthedRequest = { user: { id: string } };
@@ -139,6 +148,162 @@ export class QciOpenEventController {
       data: await this.events.cancelRegistration(req.user, id),
     };
   }
+
+  /* ---- phase 2: live check-in ---- */
+
+  @Post(':id/checkin/start')
+  async startCheckin(
+    @Request() req: AuthedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return {
+      success: true,
+      data: await this.events.startCheckin(req.user, id),
+    };
+  }
+
+  @Get(':id/live')
+  async live(
+    @Request() req: AuthedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return { success: true, data: await this.events.liveCode(req.user, id) };
+  }
+
+  @Post(':id/check')
+  async check(
+    @Request() req: AuthedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: CheckQciOpenEventDto,
+  ) {
+    return { success: true, data: await this.events.check(req.user, id, dto) };
+  }
+
+  @Post(':id/roster/:regId/present')
+  async present(
+    @Request() req: AuthedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('regId', ParseUUIDPipe) regId: string,
+  ) {
+    return {
+      success: true,
+      data: await this.events.markPresent(req.user, id, regId),
+    };
+  }
+
+  @Post(':id/roster/:regId/marshal')
+  async marshal(
+    @Request() req: AuthedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('regId', ParseUUIDPipe) regId: string,
+    @Body() dto: MarshalQciOpenEventDto,
+  ) {
+    return {
+      success: true,
+      data: await this.events.setMarshal(req.user, id, regId, dto.on === true),
+    };
+  }
+
+  @Post(':id/roster/:regId/remove')
+  async removeFromRoster(
+    @Request() req: AuthedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('regId', ParseUUIDPipe) regId: string,
+  ) {
+    return {
+      success: true,
+      data: await this.events.removeRegistration(req.user, id, regId),
+    };
+  }
+
+  @Post(':id/end')
+  async end(
+    @Request() req: AuthedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return { success: true, data: await this.events.endEvent(req.user, id) };
+  }
+
+  @Post(':id/checkout/extend')
+  async extendCheckout(
+    @Request() req: AuthedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return {
+      success: true,
+      data: await this.events.extendCheckout(req.user, id),
+    };
+  }
+
+  /* ---- phase 3: the record (lead) and proof (students) ---- */
+
+  @Patch(':id/record')
+  async saveRecord(
+    @Request() req: AuthedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: SaveQciRecordDto,
+  ) {
+    return {
+      success: true,
+      data: await this.events.saveRecord(req.user, id, dto),
+    };
+  }
+
+  @Post(':id/record/evidence/presign')
+  async presignRecord(
+    @Request() req: AuthedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: QciPresignDto,
+  ) {
+    return {
+      success: true,
+      data: await this.events.presignRecordEvidence(req.user, id, dto),
+    };
+  }
+
+  @Post(':id/record/decisions')
+  async decisions(
+    @Request() req: AuthedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: QciDecisionsDto,
+  ) {
+    return { success: true, data: await this.events.decide(req.user, id, dto) };
+  }
+
+  @Post(':id/record/submit')
+  async submitRecord(
+    @Request() req: AuthedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return {
+      success: true,
+      data: await this.events.submitRecord(req.user, id),
+    };
+  }
+
+  @Post(':id/proof/presign')
+  async presignProof(
+    @Request() req: AuthedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: QciPresignDto,
+  ) {
+    return {
+      success: true,
+      data: await this.events.presignProof(req.user, id, dto),
+    };
+  }
+
+  @Post(':id/proof')
+  async proof(
+    @Request() req: AuthedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: QciProofDto,
+  ) {
+    return {
+      success: true,
+      data: await this.events.saveProof(req.user, id, dto),
+    };
+  }
 }
 
 /** Faculty side: endorse (or send back) before registration opens. */
@@ -181,6 +346,102 @@ export class FacultyQciOpenEventController {
     return {
       success: true,
       data: await this.events.endorse(req.user, id, dto),
+    };
+  }
+
+  /* ---- phase 3: review the record ---- */
+
+  @Post(':id/roster/:regId/reject')
+  async reject(
+    @Request() req: AuthedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('regId', ParseUUIDPipe) regId: string,
+    @Body() dto: QciFacultyRejectDto,
+  ) {
+    return {
+      success: true,
+      data: await this.events.facultyReject(
+        req.user,
+        id,
+        regId,
+        dto.on === true,
+      ),
+    };
+  }
+
+  @Post(':id/review')
+  async review(
+    @Request() req: AuthedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: QciReviewDto,
+  ) {
+    return {
+      success: true,
+      data: await this.events.facultyReview(req.user, id, dto),
+    };
+  }
+}
+
+/** CIEL PK Super Admin: every sent open event, read-only until the record reaches final approval. */
+@Controller('admin/quick-work/open-events')
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles(UserRole.SUPER_ADMIN)
+export class AdminQciOpenEventController {
+  constructor(private readonly events: QciOpenEventService) {}
+
+  @Get()
+  async list() {
+    return { success: true, data: await this.events.adminList() };
+  }
+
+  @Get(':id')
+  async get(@Param('id', ParseUUIDPipe) id: string) {
+    return { success: true, data: await this.events.adminGet(id) };
+  }
+
+  /** Final approval (credits the hours) or return to faculty. */
+  @Post(':id/decision')
+  async decision(
+    @Request() req: AuthedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: QciReviewDto,
+  ) {
+    return {
+      success: true,
+      data: await this.events.cielDecide(req.user.id, id, dto),
+    };
+  }
+
+  @Post(':id/host/resend')
+  async resendHost(
+    @Request() req: AuthedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return {
+      success: true,
+      data: await this.events.adminResendHost(req.user.id, id),
+    };
+  }
+}
+
+/**
+ * The named host organisation confirms the event took place: a secure link (48-hex token) and a
+ * one-time code from the email. No account. Five wrong codes lock it until CIEL PK sends a new one.
+ */
+@Controller('public/qci/host')
+export class PublicQciHostController {
+  constructor(private readonly events: QciOpenEventService) {}
+
+  @Get(':token')
+  async view(@Param('token') token: string) {
+    return { success: true, data: await this.events.hostView(token) };
+  }
+
+  @Post(':token/confirm')
+  async confirm(@Param('token') token: string, @Body() dto: QciHostConfirmDto) {
+    return {
+      success: true,
+      data: await this.events.hostConfirm(token, dto.code),
     };
   }
 }

@@ -4,12 +4,18 @@ import {
   IsBoolean,
   IsIn,
   IsInt,
+  IsNumber,
   IsOptional,
   IsString,
+  Matches,
   Max,
   MaxLength,
   Min,
+  ValidateIf,
+  ValidateNested,
 } from 'class-validator';
+import { Type } from 'class-transformer';
+import { QuickWorkEvidenceDto } from '../dto/quick-work.dto';
 
 /** A draft save: every field optional; the full check runs when the lead sends it to faculty. */
 export class SaveQciOpenEventDto {
@@ -63,4 +69,138 @@ export class RegisterQciOpenEventDto {
   @IsOptional()
   @IsBoolean()
   whatsappReminders?: boolean;
+}
+
+/** A student's scan of the live code (phase 2). Coordinates are used for the radius check only. */
+export class CheckQciOpenEventDto {
+  @IsIn(['in', 'out'])
+  kind: 'in' | 'out';
+
+  @IsString()
+  @MaxLength(12)
+  code: string;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(-90)
+  @Max(90)
+  lat?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(-180)
+  @Max(180)
+  lng?: number;
+
+  /** Random id the browser keeps for this phone (one phone per account). */
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  deviceId?: string;
+
+  /** Walk-in: register at the venue in the same step (needs consent). */
+  @IsOptional()
+  @IsBoolean()
+  consent?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  whatsappReminders?: boolean;
+}
+
+export class MarshalQciOpenEventDto {
+  @IsBoolean()
+  on: boolean;
+}
+
+/* ---------------- phase 3 ---------------- */
+
+/** The lead's event record (autosaved while the proof window is open). */
+export class SaveQciRecordDto {
+  @IsOptional() @IsString() @MaxLength(1000) summary?: string;
+
+  @IsOptional()
+  @ValidateIf((_, v) => v !== null)
+  @IsInt()
+  @Min(0)
+  @Max(10_000_000)
+  peopleTarget?: number | null;
+
+  @IsOptional()
+  @ValidateIf((_, v) => v !== null)
+  @IsInt()
+  @Min(0)
+  @Max(10_000_000)
+  peopleReached?: number | null;
+
+  @IsOptional()
+  @IsIn(['Faculty, University & CIEL PK only', 'Public with consent'])
+  visibility?: string;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(10)
+  @ValidateNested({ each: true })
+  @Type(() => QuickWorkEvidenceDto)
+  evidence?: QuickWorkEvidenceDto[];
+
+  @IsOptional() @IsBoolean() consent?: boolean;
+  @IsOptional() @IsBoolean() honest?: boolean;
+}
+
+export class QciPresignDto {
+  @IsString() @MaxLength(200) filename: string;
+  @IsString() @MaxLength(100) contentType: string;
+  @IsInt() @Min(1) size: number;
+}
+
+export class QciDecisionItemDto {
+  @IsString() @MaxLength(40) regId: string;
+
+  @IsIn(['approved', 'rejected', ''])
+  decision: 'approved' | 'rejected' | '';
+
+  /** HH:MM the student left, where there was no check-out scan ("" clears it). */
+  @IsOptional()
+  @IsString()
+  @Matches(/^(|([01]\d|2[0-3]):[0-5]\d)$/)
+  leftAt?: string;
+}
+
+export class QciDecisionsDto {
+  @IsArray()
+  @ArrayMaxSize(600)
+  @ValidateNested({ each: true })
+  @Type(() => QciDecisionItemDto)
+  items: QciDecisionItemDto[];
+}
+
+export class QciProofDto {
+  @IsString() @MaxLength(1000) url: string;
+  @IsString() @MaxLength(200) name: string;
+  @IsString() @MaxLength(60) type: string;
+  @IsInt() @Min(1) @Max(100 * 1024 * 1024) size: number;
+  @IsString() @MaxLength(160) caption: string;
+  @IsBoolean() honest: boolean;
+
+  @IsOptional()
+  @IsString()
+  @Matches(/^([0-9a-f]{64})?$/)
+  sha256?: string;
+}
+
+export class QciFacultyRejectDto {
+  @IsBoolean() on: boolean;
+}
+
+export class QciReviewDto {
+  @IsIn(['approve', 'return'])
+  action: 'approve' | 'return';
+
+  @IsOptional() @IsString() @MaxLength(400) note?: string;
+  @IsOptional() @IsBoolean() confirm?: boolean;
+}
+
+export class QciHostConfirmDto {
+  @IsString() @MaxLength(12) code: string;
 }

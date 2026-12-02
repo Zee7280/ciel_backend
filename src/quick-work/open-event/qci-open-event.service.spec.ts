@@ -230,6 +230,34 @@ describe('QciOpenEventService (phase 1: create → endorse → register)', () =>
     expect(view.event).not.toHaveProperty('facultyEmail');
   });
 
+  it('finishes the faculty email and notification before answering (serverless-safe); a mail failure still sends', async () => {
+    const { service, mail, notifications } = setup();
+    const done: string[] = [];
+    mail.sendQciOpenEventEndorsementRequest.mockImplementation(
+      () =>
+        new Promise((r) =>
+          setTimeout(() => (done.push('mail'), r(undefined)), 20),
+        ),
+    );
+    notifications.createNotification.mockImplementation(
+      () =>
+        new Promise((r) =>
+          setTimeout(() => (done.push('notice'), r(undefined)), 20),
+        ),
+    );
+    const d = await service.createDraft({ id: 'lead' }, complete());
+    await service.sendToFaculty({ id: 'lead' }, d.event.id);
+    expect(done.sort()).toEqual(['mail', 'notice']);
+    // A failing mail server does not undo or block the send.
+    const two = setup();
+    two.mail.sendQciOpenEventEndorsementRequest.mockRejectedValue(
+      new Error('smtp down'),
+    );
+    const d2 = await two.service.createDraft({ id: 'lead' }, complete());
+    const sent = await two.service.sendToFaculty({ id: 'lead' }, d2.event.id);
+    expect(sent.event.stage).toBe('endorse');
+  });
+
   it('sends only a complete event to a registered faculty account, then only that faculty can endorse', async () => {
     const { service, mail } = setup();
     const draft = await service.createDraft(
@@ -273,9 +301,9 @@ describe('QciOpenEventService (phase 1: create → endorse → register)', () =>
     await expect(
       service.endorse({ id: 'fac' }, d.event.id, {
         action: 'return',
-        note: 'no',
+        note: '   ',
       }),
-    ).rejects.toThrow('at least 8 characters');
+    ).rejects.toThrow('Add a short note so the lead knows what to change.');
     const back = await service.endorse({ id: 'fac' }, d.event.id, {
       action: 'return',
       note: 'Please add the host email',

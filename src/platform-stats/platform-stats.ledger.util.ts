@@ -13,6 +13,44 @@ export const verifiedRecordWhere = () =>
     admin_status: 'approved',
   }));
 
+/**
+ * Participation statuses of someone who actually holds a seat (the same "active seat" set team
+ * formation uses). Pending / payment-pending applicants and rejected rows never count as serving.
+ */
+export const SERVED_PARTICIPATION_STATUSES = [
+  'approved',
+  'verified',
+  'paid',
+  'accepted',
+  'finalized',
+] as const;
+
+export function isServedParticipationStatus(status: unknown): boolean {
+  const s = typeof status === 'string' ? status.trim().toLowerCase() : '';
+  return (SERVED_PARTICIPATION_STATUSES as readonly string[]).includes(s);
+}
+
+/**
+ * The unit a verified report speaks for: one team on one project (every member's report carries the
+ * team's own totals), one student on a project without a team, or the report itself when it has no
+ * project. Team totals (hours, beneficiaries, PKR) are credited once per unit, never once per
+ * teammate, and two different teams on the same opportunity are two units.
+ */
+export function reportingUnitKey(input: {
+  projectId?: string | null;
+  teamId?: string | null;
+  studentId?: string | null;
+  reportId?: string | null;
+}): string {
+  const projectId = String(input.projectId ?? '').trim();
+  const teamId = String(input.teamId ?? '').trim();
+  const studentId = String(input.studentId ?? '').trim();
+  const reportId = String(input.reportId ?? '').trim();
+  if (projectId && teamId) return `${projectId}:team:${teamId}`;
+  if (projectId && studentId) return `${projectId}:student:${studentId}`;
+  return reportId ? `report:${reportId}` : '';
+}
+
 /** Credit a (project, student) pair once so duplicate verified reports cannot inflate the ledger. */
 export function creditPairOnce(pairKey: string, seen: Set<string>): boolean {
   if (!pairKey || seen.has(pairKey)) return false;

@@ -33,7 +33,8 @@ import {
   pkrFromResources,
   sdgsFromVerifiedReport,
   servingMemberKey,
-  sumPeopleServing,
+  isServedParticipationStatus,
+  reportingUnitKey,
 } from './platform-stats.ledger.util';
 
 export type CityImpactStat = {
@@ -479,36 +480,53 @@ export class PlatformStatsService {
     const participations = projectIds.length
       ? await this.participationsRepository.find({
           where: { projectId: In(projectIds) },
-          select: ['id', 'projectId', 'studentId', 'email', 'status'],
+          select: ['id', 'projectId', 'studentId', 'email', 'status', 'teamId'],
         })
       : [];
-    const rosterByProject = new Map<string, Set<string>>();
+    // The reporter's team on each project, and each team's seated members (pending / payment-
+    // pending applicants and rejected rows never count as people serving).
+    const teamOfReporter = new Map<string, string>();
+    const servedByTeam = new Map<string, Set<string>>();
     for (const p of participations) {
-      if (p.status === 'rejected') continue;
+      const teamId = String(p.teamId || '').trim();
+      if (!teamId || !p.projectId) continue;
+      if (p.studentId && String(p.status || '').toLowerCase() !== 'rejected') {
+        teamOfReporter.set(`${p.projectId}:${p.studentId}`, teamId);
+      }
+      if (!isServedParticipationStatus(p.status)) continue;
       const key = servingMemberKey(p);
       if (!key) continue;
-      let roster = rosterByProject.get(p.projectId);
+      const unitKey = reportingUnitKey({ projectId: p.projectId, teamId });
+      let roster = servedByTeam.get(unitKey);
       if (!roster) {
         roster = new Set();
-        rosterByProject.set(p.projectId, roster);
+        servedByTeam.set(unitKey, roster);
       }
       roster.add(key);
     }
 
-    const creditedProjects = new Set<string>();
-    const projectCity = new Map<string, string>();
-    const projectMemberHint = new Map<string, number>();
+    /** One team (or one student) on one project: its totals are credited once, at their largest. */
+    type ReportingUnit = {
+      hours: number;
+      beneficiaries: number;
+      deployed: number;
+      outOfPocket: number;
+      membersHint: number;
+      reporters: Set<string>;
+      cityKey: string | null;
+      sdgs: Set<number>;
+    };
+    const units = new Map<string, ReportingUnit>();
+
     const partnerKeys = new Set<string>();
     const oppsByPartnerOrg = new Map<string, Set<string>>();
     const creditedSdgProjects = new Set<string>();
     const sdgSet = new Set<number>();
-    const creditedHourKeys = new Set<string>();
-    const creditedSdgHourKeys = new Set<string>();
     let verifiedHours = 0;
     let peopleReachedLoose = 0;
     let resourcesDeployedLoose = 0;
     let outOfPocketLoose = 0;
-    let peopleServingWithoutProject = 0;
+    let peopleServingTotal = 0;
 
     type CityAccumulator = {
       peopleServing: number;
@@ -576,8 +594,6 @@ export class PlatformStatsService {
         : 0;
       const reportHours = hoursFromReportSection1(report.section1);
       const pairHours = reportHours > 0 ? reportHours : attendanceHours;
-      const firstForPair = creditPairOnce(pairKey, creditedHourKeys);
-      if (firstForPair) verifiedHours += pairHours;
 
       const beneficiaries = beneficiariesFromSection4(report.section4);
       const pkr = pkrFromResources(report.section6?.resources);
@@ -585,52 +601,16 @@ export class PlatformStatsService {
         report.section1,
         report.studentId,
       );
-      if (firstForPair) {
-        peopleReachedLoose += beneficiaries;
-        resourcesDeployedLoose += pkr.deployed;
-        outOfPocketLoose += pkr.outOfPocket;
-        if (projectId) {
-          creditedProjects.add(projectId);
-          let roster = rosterByProject.get(projectId);
-          if (!roster) {
-            roster = new Set();
-            rosterByProject.set(projectId, roster);
-          }
-          const reporterKey = servingMemberKey({
-            studentId: report.studentId,
-            id: report.id,
-          });
-          if (reporterKey) roster.add(reporterKey);
-          const s1 = report.section1 as
-            | {
-                team_lead?: { email?: string; name?: string; cnic?: string };
-                team_members?: Array<{
-                  email?: string;
-                  name?: string;
-                  cnic?: string;
-                }>;
-              }
-            | undefined;
-          const leadKey = servingMemberKey({
-            email: s1?.team_lead?.email,
-            id: s1?.team_lead?.cnic || s1?.team_lead?.name,
-          });
-          if (leadKey) roster.add(leadKey);
-          for (const m of s1?.team_members ?? []) {
-            const k = servingMemberKey({
-              email: m?.email,
-              id: m?.cnic || m?.name,
-            });
-            if (k) roster.add(k);
-          }
-          projectMemberHint.set(
-            projectId,
-            Math.max(projectMemberHint.get(projectId) ?? 0, reportMembers),
-          );
-        } else {
-          peopleServingWithoutProject += reportMembers;
-        }
-      }
+      const unitKey = reportingUnitKey({
+        projectId,
+        teamId:
+          projectId && report.studentId
+            ? teamOfReporter.get(`${projectId}:${report.studentId}`)
+            : null,
+        studentId: report.studentId,
+        reportId: report.id,
+      });
+      const cityKey = normalizeCityKey(report.student?.city);
 
       const reportSdgs = sdgsFromVerifiedReport({
         primary_sdg_goal: report.primary_sdg_goal,
@@ -643,6 +623,35 @@ export class PlatformStatsService {
           : null,
       });
       for (const g of reportSdgs) sdgSet.add(g);
+
+      if (unitKey) {
+        let unit = units.get(unitKey);
+        if (!unit) {
+          unit = {
+            hours: 0,
+            beneficiaries: 0,
+            deployed: 0,
+            outOfPocket: 0,
+            membersHint: 0,
+            reporters: new Set(),
+            cityKey: null,
+            sdgs: new Set(),
+          };
+          units.set(unitKey, unit);
+        }
+        unit.hours = Math.max(unit.hours, pairHours);
+        unit.beneficiaries = Math.max(unit.beneficiaries, beneficiaries);
+        unit.deployed = Math.max(unit.deployed, pkr.deployed);
+        unit.outOfPocket = Math.max(unit.outOfPocket, pkr.outOfPocket);
+        unit.membersHint = Math.max(unit.membersHint, reportMembers);
+        const reporterKey = servingMemberKey({
+          studentId: report.studentId,
+          id: report.id,
+        });
+        if (reporterKey) unit.reporters.add(reporterKey);
+        if (!unit.cityKey && cityKey) unit.cityKey = cityKey;
+        for (const g of reportSdgs) unit.sdgs.add(g);
+      }
 
       // Opportunities with no named partner get an auto-created placeholder Organization row
       // (createPlaceholderOrganizationForStudentOpportunity, opportunities.service.ts) purely so
@@ -667,22 +676,11 @@ export class PlatformStatsService {
         partnerKeys.add(normalizePartnerKey(name));
       }
 
-      const cityKey = normalizeCityKey(report.student?.city);
       if (cityKey) {
         const acc = cityAccFor(cityKey);
-        if (firstForPair) {
-          acc.verifiedHours += pairHours;
-          acc.peopleServed += beneficiaries;
-          acc.resourcesDeployedPkr += pkr.deployed;
-          acc.outOfPocketPkr += pkr.outOfPocket;
-          if (!projectId) acc.peopleServing += reportMembers;
-        }
         acc.verifiedReports += 1;
         for (const g of reportSdgs) acc.sdgs.add(g);
         if (partnerName) acc.partners.add(partnerName);
-        if (firstForPair && projectId && !projectCity.has(projectId)) {
-          projectCity.set(projectId, cityKey);
-        }
       }
 
       const geo = cityKey ? PAKISTAN_CITY_GEO[cityKey] : null;
@@ -711,11 +709,34 @@ export class PlatformStatsService {
             verifiedAt: verifiedAtIso,
           });
         }
-        if (firstForPair) sAcc.peopleServed += beneficiaries;
-        if (creditPairOnce(`${g}:${pairKey}`, creditedSdgHourKeys)) {
-          sAcc.attributedHours += pairHours;
-        }
         if (cityKey) sAcc.cities.add(cityKey);
+      }
+    }
+
+    // Each reporting unit once: its own totals, and the people actually seated on that team.
+    for (const [unitKey, unit] of units) {
+      const roster = new Set([
+        ...(servedByTeam.get(unitKey) ?? []),
+        ...unit.reporters,
+      ]);
+      const serving = Math.max(roster.size, unit.membersHint, 1);
+      verifiedHours += unit.hours;
+      peopleReachedLoose += unit.beneficiaries;
+      resourcesDeployedLoose += unit.deployed;
+      outOfPocketLoose += unit.outOfPocket;
+      peopleServingTotal += serving;
+      if (unit.cityKey) {
+        const acc = cityAccFor(unit.cityKey);
+        acc.verifiedHours += unit.hours;
+        acc.peopleServed += unit.beneficiaries;
+        acc.resourcesDeployedPkr += unit.deployed;
+        acc.outOfPocketPkr += unit.outOfPocket;
+        acc.peopleServing += serving;
+      }
+      for (const g of unit.sdgs) {
+        const sAcc = sdgAccFor(g);
+        sAcc.peopleServed += unit.beneficiaries;
+        sAcc.attributedHours += unit.hours;
       }
     }
 
@@ -724,7 +745,7 @@ export class PlatformStatsService {
     for (const q of quickWork) {
       verifiedHours += q.hours;
       peopleReachedLoose += q.peopleReached;
-      peopleServingWithoutProject += q.memberIds.length;
+      peopleServingTotal += q.memberIds.length;
       for (const name of q.partners) partnerKeys.add(normalizePartnerKey(name));
       if (q.sdg) sdgSet.add(q.sdg);
       const geo = q.cityKey ? PAKISTAN_CITY_GEO[q.cityKey] : null;
@@ -759,29 +780,7 @@ export class PlatformStatsService {
       }
     }
 
-    for (const pid of creditedProjects) {
-      const n = Math.max(
-        rosterByProject.get(pid)?.size ?? 0,
-        projectMemberHint.get(pid) ?? 0,
-        1,
-      );
-      const cityKey = projectCity.get(pid);
-      if (!cityKey) continue;
-      const acc = cityAcc.get(cityKey);
-      if (!acc) continue;
-      acc.peopleServing += n;
-    }
-
-    const peopleServing =
-      peopleServingWithoutProject +
-      sumPeopleServing(
-        [...creditedProjects].map((pid) =>
-          Math.max(
-            rosterByProject.get(pid)?.size ?? 0,
-            projectMemberHint.get(pid) ?? 0,
-          ),
-        ),
-      );
+    const peopleServing = peopleServingTotal;
     const peopleReached = peopleReachedLoose;
     const resourcesDeployedPkr = resourcesDeployedLoose;
     const outOfPocketPkr = outOfPocketLoose;

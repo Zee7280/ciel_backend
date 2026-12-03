@@ -8,7 +8,7 @@ export class PlatformStatsController {
   @Get()
   @Header(
     'Cache-Control',
-    'public, max-age=120, s-maxage=300, stale-while-revalidate=600',
+    'public, max-age=30, s-maxage=60, stale-while-revalidate=60',
   )
   async getPlatformStats() {
     const data = await this.platformStatsService.getAggregatedStats();

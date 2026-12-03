@@ -6682,9 +6682,27 @@ export class StudentReportsService {
       });
       const projectTitle =
         opportunity?.title || report.project_id || 'Student Project';
+      // No account yet, so greet the faculty by the supervisor name on the opportunity
+      // when the invite goes to that same supervisor.
+      const supervision = (opportunity?.supervision ?? {}) as {
+        contact?: unknown;
+        supervisor_name?: unknown;
+      };
+      const supervisorName =
+        typeof supervision.contact === 'string' &&
+        supervision.contact.trim().toLowerCase() ===
+          email.trim().toLowerCase() &&
+        typeof supervision.supervisor_name === 'string'
+          ? supervision.supervisor_name
+          : null;
 
       void this.mailService
-        .sendFacultyInvite(email, student?.name || 'A Student', projectTitle)
+        .sendFacultyInvite(
+          email,
+          student?.name || 'A Student',
+          projectTitle,
+          supervisorName,
+        )
         .catch((error) => {
           this.logger.warn(
             `Faculty invite email failed for report ${report.id}: ${error instanceof Error ? error.message : String(error)}`,

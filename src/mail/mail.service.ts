@@ -1,9 +1,15 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  Optional,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as nodemailer from 'nodemailer';
 import type { Address } from 'nodemailer/lib/mailer';
 import type { SentMessageInfo } from 'nodemailer/lib/smtp-transport';
 import sanitizeHtmlModule from 'sanitize-html';
+import { DataSource } from 'typeorm';
 
 /** Minimal local typing for the subset of sanitize-html used here (the package ships no types). */
 type SanitizeHtmlOptions = {
@@ -82,7 +88,11 @@ export class MailService {
     null;
   private readonly logger = new Logger(MailService.name);
 
-  constructor(private configService: ConfigService) {
+  constructor(
+    private configService: ConfigService,
+    /** Only used to look up a faculty member's name for the greeting; absent in unit tests. */
+    @Optional() private readonly dataSource?: DataSource,
+  ) {
     const user =
       this.configService.get<string>('MAIL_USER') || process.env.MAIL_USER;
     const pass =
@@ -753,6 +763,10 @@ export class MailService {
       this.configService.get<string>('MAIL_FROM') ||
       'CIEL <no-reply@cielpk.com>';
     const e = (v: string) => this.escHtmlPlain(v);
+    const facultyName = await this.facultyGreetingName(
+      input.to,
+      input.facultyName,
+    );
     const dashboard = this.buildFrontendLink('/dashboard/faculty/quick-work', {
       event: input.eventId,
     });
@@ -774,7 +788,7 @@ export class MailService {
     const html = `
       <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #e0e0e0; border-radius: 10px;">
         <h2 style="color: #2f3a8f;">Endorse an open event</h2>
-        <p>Dear ${e(input.facultyName) || 'faculty member'},</p>
+        <p>Dear ${e(facultyName) || 'faculty member'},</p>
         <p>${e(input.leadName)} named you as coordinating faculty for a Quick Community Impact open event. Registration opens only after you endorse it, and you review the attendance record after the event.</p>
         <table style="width: 100%; border-collapse: collapse; font-size: 14px; margin: 12px 0;">
           <tr><td style="padding: 4px 0; color: #666;">Event</td><td style="padding: 4px 0;"><strong>${e(input.title)}</strong></td></tr>
@@ -817,13 +831,17 @@ export class MailService {
       this.configService.get<string>('MAIL_FROM') ||
       'CIEL <no-reply@cielpk.com>';
     const e = (v: string) => this.escHtmlPlain(v);
+    const facultyName = await this.facultyGreetingName(
+      input.to,
+      input.facultyName,
+    );
     const link = this.buildFrontendLink('/dashboard/faculty/quick-work', {
       event: input.eventId,
     });
     const html = `
       <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #e0e0e0; border-radius: 10px;">
         <h2 style="color: #2f3a8f;">Review an open event record</h2>
-        <p>Dear ${e(input.facultyName) || 'faculty member'},</p>
+        <p>Dear ${e(facultyName) || 'faculty member'},</p>
         <p>${e(input.leadName)} submitted the record of <strong>${e(input.title)}</strong> (${e(input.eventDate)}). You review the event once, the ${input.exceptions} exceptions the lead resolved, and a random sample of ${input.sample} auto-verified students. ${input.attended} students attended.</p>
         <div style="text-align: center; margin: 26px 0 12px 0;">
           <a href="${link}" style="background-color: #2f3a8f; color: white; padding: 12px 25px; text-decoration: none; border-radius: 5px; font-weight: bold;">Review the record</a>
@@ -1254,6 +1272,8 @@ export class MailService {
     participationId: string,
     /** Dashboard page the button opens after sign-in (join applications for a new application). */
     dashboardPath?: string,
+    /** Greeting name; when absent the name on the faculty's CIEL PK account is used. */
+    facultyName?: string | null,
   ) {
     // Accepted for call-site compatibility; the email links to the approvals list, not one record.
     void participationId;
@@ -1271,6 +1291,9 @@ export class MailService {
       studentName?.trim() ? studentName.trim() : 'Student',
     );
     const titleEsc = this.escHtmlPlain(projectTitle);
+    const dearEsc = this.escHtmlPlain(
+      (await this.facultyGreetingName(to, facultyName)) || 'Faculty Colleague',
+    );
 
     const html = `
         <div style="font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; max-width: 600px; margin: 0 auto; padding: 30px; border: 1px solid #f0f0f0; border-radius: 12px; background-color: #ffffff; color: #333;">
@@ -1279,7 +1302,7 @@ export class MailService {
                 <div style="width: 50px; height: 3px; background: #4CAF50; margin: 0 auto;"></div>
             </div>
 
-            <p>Dear Faculty Colleague,</p>
+            <p>Dear ${dearEsc},</p>
             <p>Greetings from <strong>Community Impact Education Lab (CIEL PK)</strong>.</p>
 
             <p>Your student <strong>${studentEsc}</strong> has applied for a verified community engagement opportunity on CIEL PK and has named you as the <strong>primary faculty supervisor</strong>.</p>
@@ -1326,6 +1349,8 @@ export class MailService {
     to: string,
     studentName: string,
     projectTitle: string,
+    /** Greeting name; when absent the name on the faculty's CIEL PK account is used. */
+    facultyName?: string | null,
   ) {
     const from =
       this.configService.get<string>('MAIL_FROM') ||
@@ -1338,6 +1363,9 @@ export class MailService {
       studentName?.trim() ? studentName.trim() : 'Student',
     );
     const titleEsc = this.escHtmlPlain(projectTitle);
+    const dearEsc = this.escHtmlPlain(
+      (await this.facultyGreetingName(to, facultyName)) || 'Faculty Colleague',
+    );
     const html = `
         <div style="font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; max-width: 600px; margin: 0 auto; padding: 30px; border: 1px solid #f0f0f0; border-radius: 12px; background-color: #ffffff; color: #333;">
             <div style="text-align: center; margin-bottom: 25px;">
@@ -1345,7 +1373,7 @@ export class MailService {
                 <div style="width: 50px; height: 3px; background: #3498db; margin: 0 auto;"></div>
             </div>
 
-            <p>Dear Faculty Colleague,</p>
+            <p>Dear ${dearEsc},</p>
             <p>Greetings from <strong>Community Impact Education Lab (CIEL PK)</strong>.</p>
 
             <p>You are recorded as a <strong>secondary / collaborating faculty supervisor</strong> on this opportunity:</p>
@@ -1475,6 +1503,8 @@ export class MailService {
     to: string,
     studentName: string,
     projectName: string,
+    /** Greeting name (e.g. the supervisor name the student typed); else the account name, if any. */
+    facultyName?: string | null,
   ) {
     const from =
       this.configService.get<string>('MAIL_FROM') ||
@@ -1487,10 +1517,13 @@ export class MailService {
       studentName?.trim() ? studentName.trim() : 'A student',
     );
     const projectEsc = this.escHtmlPlain(projectName);
+    const dearEsc = this.escHtmlPlain(
+      (await this.facultyGreetingName(to, facultyName)) || 'Faculty Colleague',
+    );
 
     const html = `
       <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #e0e0e0; border-radius: 10px;">
-        <p>Dear Faculty Colleague,</p>
+        <p>Dear ${dearEsc},</p>
         <p>Greetings from <strong>Community Impact Education Lab (CIEL PK)</strong>.</p>
         <p><strong>${studentEsc}</strong> has nominated you as <strong>faculty supervisor</strong> for the opportunity <strong>${projectEsc}</strong> on our verified community-engagement platform.</p>
         <p>In this role you review opportunities and student participation, provide institutional oversight, and help ensure hours and impact are documented to a consistent standard.</p>
@@ -1526,6 +1559,40 @@ export class MailService {
    * VERIFICATION_REQUIRE_AUTH=false).
    * Set VERIFICATION_EMAIL_LINK=api to put the API URL in the email instead (no frontend page needed).
    */
+  /**
+   * Name for a faculty email's "Dear …" line: the name the caller passed, else the name on the
+   * CIEL PK account registered with this email, else '' (the template keeps its generic greeting).
+   * Never throws: a failed lookup only costs the personal greeting, never the email.
+   */
+  private async facultyGreetingName(
+    to: string,
+    given?: string | null,
+  ): Promise<string> {
+    const name = String(given ?? '').trim();
+    if (name) return name;
+    const email = String(to ?? '')
+      .trim()
+      .toLowerCase();
+    if (!email || !this.dataSource?.isInitialized) return '';
+    try {
+      const rows: unknown = await this.dataSource.query(
+        'SELECT name FROM users WHERE lower(email) = $1 LIMIT 1',
+        [email],
+      );
+      const first = Array.isArray(rows)
+        ? (rows[0] as { name?: unknown } | undefined)
+        : undefined;
+      const found = typeof first?.name === 'string' ? first.name.trim() : '';
+      // An account whose name was never set can hold the email itself; that is no greeting.
+      return found && !found.includes('@') ? found : '';
+    } catch (error) {
+      this.logger.warn(
+        `Faculty name lookup for the email greeting failed: ${(error as Error).message}`,
+      );
+      return '';
+    }
+  }
+
   private escHtmlPlain(s: string): string {
     return String(s)
       .replace(/&/g, '&amp;')
@@ -1941,10 +2008,12 @@ export class MailService {
       returnTo: options?.returnTo,
     });
     const titleEsc = this.escHtmlPlain(projectTitle);
-    const facultyGreetingName =
+    const facultyGreetingName = await this.facultyGreetingName(
+      to,
       details?.facultyReviewerName?.trim() ||
-      details?.facultySupervisionLine?.split('·')[0]?.trim() ||
-      '';
+        details?.facultySupervisionLine?.split('·')[0]?.trim() ||
+        '',
+    );
     const dearLine = facultyGreetingName
       ? this.escHtmlPlain(facultyGreetingName)
       : 'Faculty Member';
@@ -2902,7 +2971,8 @@ ${instructionsHtml}
       report: input.reportId,
     });
     const dear = this.escHtmlPlain(
-      input.facultyName?.trim() || 'Faculty Member',
+      (await this.facultyGreetingName(input.to, input.facultyName)) ||
+        'Faculty Member',
     );
     const titleEsc = this.escHtmlPlain(input.projectTitle);
     const codeEsc = input.publicCode?.trim()
@@ -3143,7 +3213,7 @@ ${instructionsHtml}
       {},
     );
     const facultyEsc = this.escHtmlPlain(
-      facultyName?.trim() ? facultyName.trim() : 'there',
+      (await this.facultyGreetingName(to, facultyName)) || 'there',
     );
     const studentEsc = this.escHtmlPlain(
       studentName?.trim() ? studentName.trim() : 'A student',
@@ -3277,7 +3347,7 @@ ${instructionsHtml}
       }">${label}</a>`;
     const html = `
       <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #e0e0e0; border-radius: 10px;">
-        <p>Dear ${esc(input.facultyName?.trim() || 'Faculty Member')},</p>
+        <p>Dear ${esc((await this.facultyGreetingName(input.to, input.facultyName)) || 'Faculty Member')},</p>
         <p>${esc(input.leadName?.trim() || 'A student')} has submitted <strong>${esc(title)}</strong> under Quick Community Impact and named you as the coordinating faculty member. Please review the activity flashcard below and select Approve, Request Revision or Reject.</p>
         <p>Each button opens the activity on CIEL PK. Sign in with this email address to record your decision. New to CIEL PK? Sign up as faculty with the same email. You can also review it from your dashboard at <a href="${loginLink}">cielpk.com</a>.</p>
         ${flashcard}
@@ -3441,7 +3511,7 @@ ${instructionsHtml}
         : studentEsc;
     const html = `
       <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #e0e0e0; border-radius: 10px;">
-        <p>Dear ${this.escHtmlPlain(input.facultyName?.trim() || 'Faculty Member')},</p>
+        <p>Dear ${this.escHtmlPlain((await this.facultyGreetingName(input.to, input.facultyName)) || 'Faculty Member')},</p>
         <p><strong>${who}</strong> named you as the primary faculty supervisor for <strong>${titleEsc}</strong> on CIEL PK and wants to start the impact report.</p>
         <p>Please confirm that you supervise this student. The report can start only after you confirm. If this is not your student, ignore this email and contact CIEL PK.</p>
         <p style="margin: 22px 0;">
@@ -3507,7 +3577,7 @@ ${instructionsHtml}
       {},
     );
     const facultyEsc = this.escHtmlPlain(
-      facultyName?.trim() ? facultyName.trim() : 'there',
+      (await this.facultyGreetingName(to, facultyName)) || 'there',
     );
     const studentEsc = this.escHtmlPlain(
       studentName?.trim() ? studentName.trim() : 'A student',
@@ -3645,7 +3715,7 @@ ${instructionsHtml}
       'CIEL <no-reply@cielpk.com>';
     const dashboardLink = this.buildFrontendLink(dashboardPath, {});
     const facultyEsc = this.escHtmlPlain(
-      facultyName?.trim() ? facultyName.trim() : 'there',
+      (await this.facultyGreetingName(to, facultyName)) || 'there',
     );
     const studentEsc = this.escHtmlPlain(
       studentName?.trim() ? studentName.trim() : 'A student',

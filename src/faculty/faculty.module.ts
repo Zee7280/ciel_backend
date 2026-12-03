@@ -22,6 +22,7 @@ import { FacultyCommunityServiceController } from './faculty-community-service.c
 import { AiModule } from '../ai/ai.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { ReportRemindersModule } from '../report-reminders/report-reminders.module';
+import { CiiR3FormatMigrationService } from '../reports/cii-r3-format-migration.service';
 
 @Module({
   imports: [
@@ -50,7 +51,12 @@ import { ReportRemindersModule } from '../report-reminders/report-reminders.modu
     FacultyDashboardController,
     FacultyApplicationsController,
   ],
-  providers: [FacultyReportsService, FacultyService],
+  providers: [
+    FacultyReportsService,
+    FacultyService,
+    // Boot-time, one-time: approved reports into the R3 CII record format (no AI, no score change).
+    CiiR3FormatMigrationService,
+  ],
   exports: [FacultyReportsService, FacultyService],
 })
 export class FacultyModule {}

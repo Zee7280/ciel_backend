@@ -96,6 +96,7 @@ import {
   studentReportPresignExpiresInSeconds,
 } from '../common/student-report-file-upload';
 import { groupSiblingSeats } from '../engagement/team-lead-canonical.util';
+import { isCarriedOverCiiRecord } from './cii-r3-format-migration.util';
 
 /** List-card CII fields only — never mutates scores or lock state. */
 export function mapFacultyListCii(report: {
@@ -328,6 +329,10 @@ export function mapFacultyListPackage(
     required_hours: required,
   };
 }
+
+/** A record carried over from an earlier approval holds no AI marks to review or re-approve. */
+const CARRIED_OVER_MESSAGE =
+  'This score was carried over from an earlier approval; the analyser was not run on it. Re-run the analysis to review marks or approve a new score.';
 
 @Injectable()
 export class FacultyReportsService {
@@ -1773,6 +1778,9 @@ export class FacultyReportsService {
         'Run the CII analysis before reviewing criterion marks.',
       );
     }
+    if (isCarriedOverCiiRecord(stored)) {
+      throw new BadRequestException(CARRIED_OVER_MESSAGE);
+    }
     const rubric = resolveCiiV45Rubric(stored.sectionScores);
     if (
       rubric.badgePolicy !== 'L6_QUALIFICATION' ||
@@ -2078,6 +2086,9 @@ export class FacultyReportsService {
       throw new BadRequestException(
         "This report's CII v4.5 score is already locked.",
       );
+    }
+    if (isCarriedOverCiiRecord(storedRaw)) {
+      throw new BadRequestException(CARRIED_OVER_MESSAGE);
     }
 
     let stored = storedRaw;

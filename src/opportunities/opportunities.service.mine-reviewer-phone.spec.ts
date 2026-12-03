@@ -59,7 +59,7 @@ function studentOpp(extra: Partial<Opportunity> = {}): Partial<Opportunity> {
 }
 
 describe("findMineForStudent — reviewer WhatsApp numbers on the student's own list", () => {
-  it("never sends the faculty supervisor's number to the student (CIEL PK admin only)", async () => {
+  it("sends the faculty supervisor's number to the student: the saved one, else the faculty's account", async () => {
     const { service } = makeHarness(
       [
         studentOpp(),
@@ -87,8 +87,16 @@ describe("findMineForStudent — reviewer WhatsApp numbers on the student's own 
     expect(out.data).toHaveLength(2);
     for (const row of out.data) {
       expect(row.faculty_contact_email).toBe('fatima.khalid@uni.edu');
-      expect(row.faculty_contact_phone).toBeNull();
     }
+    const byId = new Map(out.data.map((r) => [r.id, r]));
+    // No number on the opportunity: the faculty's own CIEL PK account number.
+    expect(byId.get(studentOpp().id)?.faculty_contact_phone).toBe(
+      '+9203001234567',
+    );
+    // A number saved on the opportunity wins.
+    expect(
+      byId.get('33333333-3333-4333-8333-333333333333')?.faculty_contact_phone,
+    ).toBe('+923009999999');
   });
 
   it("the partner number still falls back to the partner's own account; a failing lookup never breaks the list", async () => {

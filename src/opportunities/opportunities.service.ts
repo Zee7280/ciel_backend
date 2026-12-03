@@ -458,7 +458,7 @@ type NamedPartnerOrg = {
 };
 
 /** An account's WhatsApp-able number: signup `countryCode` + `phone` (a number typed with + / 00 is kept). */
-function accountWhatsAppNumber(
+export function accountWhatsAppNumber(
   u: { phone?: string | null; countryCode?: string | null } | null | undefined,
 ): string | null {
   const phone = String(u?.phone || '').trim();
@@ -4653,11 +4653,44 @@ export class OpportunitiesService {
   }
 
   /**
+   * WhatsApp number of the student who created each student-created opportunity, by creator id
+   * (from the account's signup `countryCode` + `phone`). Any failure just means no number.
+   */
+  async loadStudentCreatorPhones(
+    opps: Opportunity[],
+  ): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    const ids = [
+      ...new Set(
+        opps
+          .filter((o) => o.isStudentCreated && o.creatorId)
+          .map((o) => String(o.creatorId)),
+      ),
+    ];
+    if (!ids.length) return out;
+    try {
+      const users = await this.usersRepository.find({
+        where: { id: In(ids) },
+        select: ['id', 'phone', 'countryCode'],
+      });
+      for (const u of users || []) {
+        const full = accountWhatsAppNumber(u);
+        if (u?.id && full) out.set(u.id, full);
+      }
+    } catch (error) {
+      console.warn(
+        `Could not load student creator phones: ${(error as Error)?.message}`,
+      );
+    }
+    return out;
+  }
+
+  /**
    * WhatsApp numbers for an opportunity's faculty and partner reviewers: the number saved on the
    * opportunity first, else the number on the reviewer's own CIEL PK account (the student form never
    * asks for the faculty's phone, and partner forms may skip it). One account lookup per batch.
    */
-  private async reviewerContactPhoneResolver(opps: Opportunity[]): Promise<
+  async reviewerContactPhoneResolver(opps: Opportunity[]): Promise<
     (opp: Opportunity) => {
       faculty_contact_phone: string | null;
       partner_contact_phone: string | null;
@@ -4796,12 +4829,10 @@ export class OpportunitiesService {
         // instead of an empty mailto: — same contact resolution used everywhere else on this entity.
         faculty_contact_name: facultyName,
         faculty_contact_email: facultyEmail,
-        // A faculty supervisor's number is CIEL PK admin only (admin approval queue); the student
-        // reminds faculty by email.
-        faculty_contact_phone: null,
+        // The opportunity's stakeholders (student, faculty, partner) can reach each other.
+        ...reviewerPhones(opp),
         partner_contact_name: partnerName,
         partner_contact_email: partnerEmail,
-        partner_contact_phone: reviewerPhones(opp).partner_contact_phone,
       };
     });
 
@@ -5252,6 +5283,15 @@ export class OpportunitiesService {
     const opportunities = await query.getMany();
 
     const listingAux = await this.loadListingSeatsAndFallbacks(opportunities);
+    // Partner queue: the opportunity's stakeholders (student, faculty, partner) can reach each
+    // other, so a reviewing partner login also gets the faculty's and the student's WhatsApp.
+    const partnerQueue = filters?.partner_id === 'me';
+    const reviewerPhones = partnerQueue
+      ? await this.reviewerContactPhoneResolver(opportunities)
+      : null;
+    const studentPhones = partnerQueue
+      ? await this.loadStudentCreatorPhones(opportunities)
+      : new Map<string, string>();
 
     const rows = await Promise.all(
       opportunities.map(async (opp) => {
@@ -5284,10 +5324,23 @@ export class OpportunitiesService {
                   ),
               }
             : undefined;
+        const stakeholderContacts =
+          reviewerPhones &&
+          viewerAccess &&
+          (viewerAccess.can_partner_review ||
+            viewerAccess.is_org_owner ||
+            viewerAccess.is_executing_contact)
+            ? {
+                ...reviewerPhones(opp),
+                student_contact_phone:
+                  studentPhones.get(opp.creatorId ?? '') ?? null,
+              }
+            : {};
 
         return {
           ...opp,
           ...(viewerAccess ? { viewer_access: viewerAccess } : {}),
+          ...stakeholderContacts,
           status: this.getApiOpportunityStatus(opp),
           requires_partner_approval: opp.requiresPartnerApproval,
           location: json.location,

@@ -14,7 +14,10 @@ import { Participation } from '../engagement/entities/participant.entity';
 import { Timesheet } from '../timesheets/entities/timesheet.entity';
 import { OpportunityApplication } from '../opportunities/entities/opportunity-application.entity';
 import { UserRole } from '../users/enums/user-role.enum';
-import { OpportunitiesService } from '../opportunities/opportunities.service';
+import {
+  accountWhatsAppNumber,
+  OpportunitiesService,
+} from '../opportunities/opportunities.service';
 import {
   WORKFLOW_STAGE,
   LINE_STATUS,
@@ -1322,6 +1325,11 @@ export class FacultyService {
     const opportunities = await query
       .orderBy('opportunity.createdAt', 'DESC')
       .getMany();
+    // The opportunity's stakeholders (student, faculty, partner) can reach each other on WhatsApp.
+    const reviewerPhones =
+      await this.opportunitiesService.reviewerContactPhoneResolver(
+        opportunities,
+      );
 
     const formatted = await Promise.all(
       opportunities.map(async (opp) => {
@@ -1396,6 +1404,10 @@ export class FacultyService {
           studentName: student?.name || 'Unknown Student',
           studentId: student?.registrationNumber || student?.id || 'N/A',
           studentEmail: student?.email || null,
+          student_contact_phone: opp.isStudentCreated
+            ? accountWhatsAppNumber(student)
+            : null,
+          ...reviewerPhones(opp),
           submittedDate: opp.createdAt.toISOString().split('T')[0],
           totalHours,
           eisScore,

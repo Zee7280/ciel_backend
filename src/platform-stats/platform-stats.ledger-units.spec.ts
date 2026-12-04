@@ -1,5 +1,9 @@
-import { PlatformStatsService } from './platform-stats.service';
 import {
+  PlatformStatsService,
+  averagePublishedCii,
+} from './platform-stats.service';
+import {
+  dedupePartnerNames,
   isServedParticipationStatus,
   reportingUnitKey,
 } from './platform-stats.ledger.util';
@@ -23,6 +27,13 @@ type Ledger = {
     peopleServed: number;
     attributedHours: number;
   }>;
+  recentActivity: Array<{ hours: number }>;
+  topCommunityRecord: {
+    title: string;
+    cii: number;
+    badge: string | null;
+    city: string | null;
+  } | null;
 };
 
 const noop = <T>(): T => ({}) as T;
@@ -194,5 +205,87 @@ describe('public ledger: one team on one project is credited once', () => {
     expect(reportingUnitKey({ studentId: 's', reportId: 'r' })).toBe(
       'report:r',
     );
+  });
+});
+
+describe('public ledger: CIEL PK test listings, published CII and partner names', () => {
+  const locked = (cii: number, badge: string) => ({
+    ciiV45: { finalCII: cii, finalBadge: { name: badge, level: 4 } },
+    ciiV45Lock: { locked: true, adminApprovedScore: cii },
+  });
+
+  it('a "DO NOT APPLY" test listing adds nothing to the public ledger', async () => {
+    const real = report('r-real', 's1', 'opp-real', { hours: 16, people: 40 });
+    const test = {
+      ...report('r-test', 's2', 'opp-test', { hours: 21, people: 60 }),
+      opportunity: {
+        id: 'opp-test',
+        title: 'CIEL PK TEST 2: DO NOT APPLY: SOS Class Transformation',
+        sdg: '10',
+        organization: null,
+      },
+    };
+    const ledger = await ledgerFor([real, test], []);
+    expect(ledger.verifiedHours).toBe(16);
+    expect(ledger.peopleReached).toBe(40);
+    expect(ledger.recentActivity).toHaveLength(1);
+  });
+
+  it('spotlights the highest CIEL PK-approved CII; an unapproved draft never wins', async () => {
+    const a = {
+      ...report('r-a', 'sa', 'opp-a', { hours: 16, people: 40 }),
+      ...locked(78, 'Developing Impact Contributor'),
+    };
+    const b = {
+      ...report('r-b', 'sb', 'opp-b', { hours: 16, people: 40 }),
+      ...locked(84, 'Distinguished Impact Contributor'),
+    };
+    const draft = {
+      ...report('r-c', 'sc', 'opp-c', { hours: 16, people: 40 }),
+      ciiV45: { finalCII: 95, diagnosticCII: 95 },
+      ciiV45Lock: null,
+    };
+    const ledger = await ledgerFor([a, b, draft], []);
+    expect(ledger.topCommunityRecord).toMatchObject({
+      title: 'Reading circle',
+      cii: 84,
+      badge: 'Distinguished Impact Contributor',
+      city: 'Lahore',
+    });
+  });
+
+  it('average CII is the published one: the locked CII, else the pre-analyser Section 11 score', () => {
+    expect(
+      averagePublishedCii([
+        {
+          section11: { ai_generated_impact_score: 60 },
+          ciiV45: { finalCII: 80 },
+          ciiV45Lock: { locked: true },
+        },
+        {
+          section11: { ai_generated_impact_score: 70 },
+          ciiV45: null,
+          ciiV45Lock: null,
+        },
+        { section11: null, ciiV45: null, ciiV45Lock: null },
+      ] as never),
+    ).toBe(75);
+    expect(averagePublishedCii([])).toBe(0);
+  });
+
+  it('one partner however it was typed; never an email on the map', () => {
+    expect(
+      dedupePartnerNames([
+        'ALKHIDMAT FOUNDATION',
+        'Al Khidmat Foundation',
+        'HIGH LIFE',
+        'HIGHLIFE',
+        'Info@thegrassrootsfoundation.co',
+      ]),
+    ).toEqual([
+      'Al Khidmat Foundation',
+      'HIGH LIFE',
+      'thegrassrootsfoundation.co',
+    ]);
   });
 });

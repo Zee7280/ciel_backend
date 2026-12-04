@@ -322,8 +322,52 @@ export function partnerNamesFromSection7(section7: unknown): string[] {
   return out;
 }
 
+/**
+ * One key per partner however a student typed it: case, spaces and punctuation do not matter
+ * ("ALKHIDMAT FOUNDATION" = "Al Khidmat Foundation", "HIGH LIFE" = "HIGHLIFE"), and an email typed
+ * as the name counts as its organisation's domain ("info@grassroots.org" = "Grassroots").
+ */
 export function normalizePartnerKey(name: string): string {
-  return name.trim().toLowerCase().replace(/\s+/g, ' ');
+  const raw = name.trim().toLowerCase();
+  const email = raw.match(/^[^\s@]+@([^\s@]+)$/);
+  const base = email
+    ? (email[1].split('.').find((label) => !['www', 'mail'].includes(label)) ??
+      email[1])
+    : raw;
+  return base.replace(/[^\p{L}\p{N}]+/gu, '');
+}
+
+/** What the public map shows for a partner a student typed: never an email address. */
+export function partnerDisplayName(name: string): string {
+  const t = name.trim().replace(/\s+/g, ' ');
+  const email = t.match(/^[^\s@]+@([^\s@]+)$/);
+  return email ? email[1].toLowerCase() : t;
+}
+
+/**
+ * One display name per partner key, choosing the nicest spelling seen: a real name over an email
+ * domain, mixed case over ALL CAPS, then the longer one. Sorted for display.
+ */
+export function dedupePartnerNames(names: Iterable<string>): string[] {
+  const score = (n: string) =>
+    (n.includes('@') || /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(n) ? 0 : 4) +
+    (/[a-z]/.test(n) && /[A-Z]/.test(n) ? 2 : 0) +
+    (n.includes(' ') ? 1 : 0);
+  const best = new Map<string, string>();
+  for (const raw of names) {
+    const key = normalizePartnerKey(raw);
+    if (!key) continue;
+    const display = partnerDisplayName(raw);
+    const cur = best.get(key);
+    if (
+      !cur ||
+      score(display) > score(cur) ||
+      (score(display) === score(cur) && display.length > cur.length)
+    ) {
+      best.set(key, display);
+    }
+  }
+  return [...best.values()].sort((a, b) => a.localeCompare(b));
 }
 
 const SDG_GOAL_KEYS = [

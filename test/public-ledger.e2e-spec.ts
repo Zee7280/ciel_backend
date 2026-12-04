@@ -132,4 +132,46 @@ describe('Public ledger credits each team once (real app)', () => {
       ),
     );
   });
+
+  it('a CIEL PK test listing ("DO NOT APPLY") adds nothing to the public numbers', async () => {
+    const before = await stats();
+    const org = await h.makeOrg();
+    const ngo = await h.makeUser(UserRole.NGO, { org });
+    const opp = await h
+      .as(ngo)
+      .post('/opportunities')
+      .send(
+        oppPayload({ title: 'CIEL PK TEST 9: DO NOT APPLY: Reading corner' }),
+      );
+    expect(opp.status).toBe(201);
+    const projectId = (opp.body as { id: string }).id;
+    const tester = await h.makeUser(UserRole.STUDENT, {
+      overrides: { city: 'Lahore' },
+    });
+    const reports = h.ds.getRepository(StudentReport);
+    await reports.save(
+      reports.create({
+        studentId: tester.id,
+        opportunityId: projectId,
+        project_id: projectId,
+        status: 'verified',
+        admin_status: 'approved',
+        adminApprovedAt: new Date(),
+        section1: { metrics: { total_verified_hours: 21 } },
+        section4: { total_beneficiaries: '60' },
+        section11: { ai_generated_impact_score: 99 },
+      } as unknown as Partial<StudentReport>),
+    );
+    const after = (await h.as(null).get('/public/platform-stats')).body as {
+      data: Stats & { verified_records: number; avg_cii_score: number };
+    };
+    const b = before as Stats & {
+      verified_records: number;
+      avg_cii_score: number;
+    };
+    expect(after.data.report_verified_hours).toBe(b.report_verified_hours);
+    expect(after.data.people_reached).toBe(b.people_reached);
+    expect(after.data.verified_records).toBe(b.verified_records);
+    expect(after.data.avg_cii_score).toBe(b.avg_cii_score);
+  });
 });

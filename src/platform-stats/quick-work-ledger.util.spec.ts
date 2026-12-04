@@ -155,7 +155,7 @@ describe('public community ledger includes approved quick work', () => {
 
 describe('verified records and the approved-only quick work loader (QCI + SCI aggregate)', () => {
   type Private = {
-    countVerifiedRecords(q: QuickWorkLedgerEntry[]): Promise<number>;
+    loadVerifiedReportsLite(): Promise<unknown[]>;
     loadApprovedQuickWork(): Promise<QuickWorkLedgerEntry[]>;
   };
   const noop = <T>(): T => ({}) as T;
@@ -170,8 +170,15 @@ describe('verified records and the approved-only quick work loader (QCI + SCI ag
     noop(),
     noop(),
     {
-      find: jest.fn().mockResolvedValue([]),
-      count: jest.fn().mockResolvedValue(3),
+      find: jest.fn().mockResolvedValue([
+        { id: 'r1', opportunity: { title: 'Reading circle' } },
+        { id: 'r2', opportunity: { title: 'Clean water drive' } },
+        { id: 'r3', opportunity: null },
+        {
+          id: 'r4',
+          opportunity: { title: 'Test1. Dont Apply (SOS CLASS UPGRADE)' },
+        },
+      ]),
     } as unknown as Repository<StudentReport>,
     noop(),
     noop(),
@@ -179,13 +186,28 @@ describe('verified records and the approved-only quick work loader (QCI + SCI ag
     { find: quickWorkFind } as unknown as Repository<QuickWorkLog>,
   ) as unknown as Private;
 
-  it('verified records = verified structured reports (SCI) + approved quick work logs (QCI)', async () => {
+  it('verified records = verified structured reports (SCI, CIEL PK test listings left out) + approved quick work logs (QCI)', async () => {
+    const reports = await service.loadVerifiedReportsLite();
+    expect(reports.map((r) => (r as { id: string }).id)).toEqual([
+      'r1',
+      'r2',
+      'r3',
+    ]);
     const entries = [
       quickWorkLedgerEntry(log(), null),
       quickWorkLedgerEntry(log({ id: 'qw-2' }), null),
     ];
-    expect(await service.countVerifiedRecords(entries)).toBe(5);
-    expect(await service.countVerifiedRecords([])).toBe(3);
+    expect(reports.length + entries.length).toBe(5);
+  });
+
+  it('a quick work log titled as a CIEL PK test is not loaded', async () => {
+    quickWorkFind.mockResolvedValueOnce([
+      log({ id: 'qw-real' }),
+      log({ id: 'qw-test', title: 'TEST – Campus Clean-Up' }),
+    ]);
+    const entries = await service.loadApprovedQuickWork();
+    expect(entries.map((e) => e.title)).not.toContain('TEST – Campus Clean-Up');
+    expect(entries).toHaveLength(1);
   });
 
   it('only approved logs are loaded, and the lead’s city fills in when the log has none', async () => {

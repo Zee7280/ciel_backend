@@ -204,7 +204,16 @@ describe('platform-stats ledger math', () => {
         ],
       }),
     ).toEqual(['WaterAid']);
-    expect(normalizePartnerKey('SOS  Children')).toBe('sos children');
+    expect(normalizePartnerKey('SOS  Children')).toBe('soschildren');
+    expect(normalizePartnerKey('ALKHIDMAT FOUNDATION')).toBe(
+      normalizePartnerKey('Al Khidmat Foundation'),
+    );
+    expect(normalizePartnerKey('HIGH LIFE')).toBe(
+      normalizePartnerKey('HIGHLIFE'),
+    );
+    expect(normalizePartnerKey('Info@thegrassrootsfoundation.co')).toBe(
+      normalizePartnerKey('The Grassroots Foundation'),
+    );
   });
 });
 

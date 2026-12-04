@@ -14,6 +14,9 @@ import { VentureEntry } from '../paths/entities/venture-entry.entity';
 import { computeVentureGates } from '../paths/venture-gates.util';
 import { QuickWorkLog } from '../quick-work/entities/quick-work-log.entity';
 import { normalizeCityKey, PAKISTAN_CITY_GEO } from './pakistan-geo';
+import { isTestListingTitle } from '../common/test-listing.util';
+import { resolveScoringCii } from '../reports/community-award.util';
+import { pickCiiV45DisplayBadge } from '../reports/cii-v4-5-display.util';
 import {
   QUICK_WORK_LEDGER_PATH,
   QuickWorkLedgerEntry,
@@ -23,6 +26,7 @@ import {
   DIVIDEND_HOURLY_RATE_PKR,
   beneficiariesFromSection4,
   communityDividendPkr,
+  dedupePartnerNames,
   creditPairOnce,
   hoursFromReportSection1,
   membersFromReportSection1,
@@ -111,6 +115,8 @@ export type PlatformStatsPayload = {
   partners_come_back_pct: number;
   cities: CityImpactStat[];
   recent_activity: RecentActivityItem[];
+  /** The verified Community Service record with the highest CIEL PK-approved CII (homepage spotlight). */
+  top_community_record: TopCommunityRecord | null;
   sdgs: SdgImpactStat[];
 };
 
@@ -122,6 +128,43 @@ const CONTRIBUTOR_PARTICIPATION_STATUSES = [
   'verified',
   'accepted',
 ];
+
+export type TopCommunityRecord = {
+  title: string;
+  city: string | null;
+  sdgs: number[];
+  cii: number;
+  badge: string | null;
+  verifiedAt: string;
+};
+
+type VerifiedReportLite = Pick<
+  StudentReport,
+  'id' | 'opportunityId' | 'project_id' | 'section11' | 'ciiV45' | 'ciiV45Lock'
+> & { opportunity?: { title?: string | null } | null };
+
+/**
+ * Average of the CII each verified report actually publishes: the CIEL PK-approved (locked) CII,
+ * or the Section 11 score of a report approved before the CII analyser. Reports with no score are
+ * left out rather than counted as zero.
+ */
+export function averagePublishedCii(
+  reports: ReadonlyArray<
+    Pick<StudentReport, 'section11' | 'ciiV45' | 'ciiV45Lock'>
+  >,
+): number {
+  const scores = reports
+    .map((r) =>
+      resolveScoringCii({
+        section11: r.section11 as Record<string, unknown> | null,
+        ciiV45: (r.ciiV45 ?? null) as never,
+        ciiV45Lock: (r.ciiV45Lock ?? null) as never,
+      }),
+    )
+    .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+  if (!scores.length) return 0;
+  return Math.round(scores.reduce((a, b) => a + b, 0) / scores.length);
+}
 
 @Injectable()
 export class PlatformStatsService {
@@ -150,7 +193,10 @@ export class PlatformStatsService {
   ) {}
 
   async getAggregatedStats(): Promise<PlatformStatsPayload> {
-    const quickWork = await this.loadApprovedQuickWork();
+    const [quickWork, verifiedReports] = await Promise.all([
+      this.loadApprovedQuickWork(),
+      this.loadVerifiedReportsLite(),
+    ]);
     const [
       contributors,
       studentsEnrolled,
@@ -178,10 +224,10 @@ export class PlatformStatsService {
         ],
       }),
       this.sumEngagementHours(quickWork),
-      this.getAverageCiiScore(),
-      this.countVerifiedRecords(quickWork),
+      Promise.resolve(averagePublishedCii(verifiedReports)),
+      Promise.resolve(verifiedReports.length + quickWork.length),
       this.computeCommunityLedger(quickWork),
-      this.countVerifiedByPath(quickWork),
+      this.countVerifiedByPath(quickWork, verifiedReports),
     ]);
 
     const activeProjects = opportunities.length;
@@ -235,6 +281,7 @@ export class PlatformStatsService {
       partners_come_back_pct: communityLedger.partnersComeBackPct,
       cities: communityLedger.cities,
       recent_activity: communityLedger.recentActivity,
+      top_community_record: communityLedger.topCommunityRecord,
       sdgs: communityLedger.sdgs,
     };
   }
@@ -258,9 +305,9 @@ export class PlatformStatsService {
         select: ['id', 'city'],
       });
       const cityById = new Map(leads.map((u) => [u.id, u.city]));
-      return logs.map((log) =>
-        quickWorkLedgerEntry(log, cityById.get(log.leadUserId)),
-      );
+      return logs
+        .map((log) => quickWorkLedgerEntry(log, cityById.get(log.leadUserId)))
+        .filter((entry) => !isTestListingTitle(entry.title));
     } catch (err) {
       this.logger.warn(
         `Quick-work totals skipped: ${err instanceof Error ? err.message : String(err)}`,
@@ -269,17 +316,27 @@ export class PlatformStatsService {
     }
   }
 
-  /** A "record" is a student report that has cleared verification, or an approved quick-work log. */
-  private async countVerifiedRecords(
-    quickWork: QuickWorkLedgerEntry[],
-  ): Promise<number> {
-    const reports = await this.studentReportsRepository.count({
+  /**
+   * Every CIEL PK-verified student report, without CIEL PK's own test listings: the one list the
+   * record count, the average CII and the verified-project count all read.
+   */
+  private async loadVerifiedReportsLite(): Promise<VerifiedReportLite[]> {
+    const rows = await this.studentReportsRepository.find({
       where: verifiedRecordWhere(),
+      relations: { opportunity: true },
+      select: {
+        id: true,
+        opportunityId: true,
+        project_id: true,
+        section11: true,
+        ciiV45: true,
+        ciiV45Lock: true,
+        opportunity: { id: true, title: true },
+      },
     });
-    return reports + quickWork.length;
+    return rows.filter((r) => !isTestListingTitle(r.opportunity?.title));
   }
 
-  /** Verified students ∪ students with at least one approved participation (deduped; no PII in response). */
   private async countDistinctContributors(
     quickWork: QuickWorkLedgerEntry[],
   ): Promise<number> {
@@ -407,31 +464,6 @@ export class PlatformStatsService {
     return byKey;
   }
 
-  private async getAverageCiiScore(): Promise<number> {
-    const reports = await this.studentReportsRepository.find({
-      where: verifiedRecordWhere(),
-      select: ['section11'],
-    });
-
-    const scores = reports
-      .map((report) =>
-        Number(
-          (
-            report.section11 as
-              | { ai_generated_impact_score?: number }
-              | null
-              | undefined
-          )?.ai_generated_impact_score,
-        ),
-      )
-      .filter((score) => Number.isFinite(score) && score >= 0);
-
-    if (scores.length === 0) return 0;
-
-    const total = scores.reduce((sum, score) => sum + score, 0);
-    return Math.round(total / scores.length);
-  }
-
   /**
    * The public community-impact ledger (hero tiles + per-city map). Only student_reports carries
    * hours/PKR-resources/beneficiaries/city(via the reporting student)/partner(via its opportunity)
@@ -457,11 +489,15 @@ export class PlatformStatsService {
     cities: CityImpactStat[];
     recentActivity: RecentActivityItem[];
     sdgs: SdgImpactStat[];
+    topCommunityRecord: TopCommunityRecord | null;
   }> {
-    const reports = await this.studentReportsRepository.find({
-      where: verifiedRecordWhere(),
-      relations: ['student', 'opportunity', 'opportunity.organization'],
-    });
+    // CIEL PK's own end-to-end test listings ("… DO NOT APPLY …") are not impact.
+    const reports = (
+      await this.studentReportsRepository.find({
+        where: verifiedRecordWhere(),
+        relations: ['student', 'opportunity', 'opportunity.organization'],
+      })
+    ).filter((r) => !isTestListingTitle(r.opportunity?.title));
     const verifiedHoursByProjectStudent =
       await this.sumVerifiedHoursByProjectAndStudent(
         reports.map((r) => ({
@@ -519,6 +555,10 @@ export class PlatformStatsService {
     const units = new Map<string, ReportingUnit>();
 
     const partnerKeys = new Set<string>();
+    const addPartnerKey = (name: string) => {
+      const key = normalizePartnerKey(name);
+      if (key) partnerKeys.add(key);
+    };
     const oppsByPartnerOrg = new Map<string, Set<string>>();
     const creditedSdgProjects = new Set<string>();
     const sdgSet = new Set<number>();
@@ -557,6 +597,7 @@ export class PlatformStatsService {
       return acc;
     };
     const activityCandidates: RecentActivityItem[] = [];
+    let topCommunityRecord: TopCommunityRecord | null = null;
 
     type SdgAccumulator = {
       projects: number;
@@ -662,7 +703,7 @@ export class PlatformStatsService {
       const partnerName =
         org && !isPlaceholderPartnerOrg(org) ? org.name : null;
       if (partnerName) {
-        partnerKeys.add(normalizePartnerKey(partnerName));
+        addPartnerKey(partnerName);
         if (org?.id && projectId) {
           let set = oppsByPartnerOrg.get(org.id);
           if (!set) {
@@ -673,7 +714,7 @@ export class PlatformStatsService {
         }
       }
       for (const name of partnerNamesFromSection7(report.section7)) {
-        partnerKeys.add(normalizePartnerKey(name));
+        addPartnerKey(name);
       }
 
       if (cityKey) {
@@ -696,6 +737,36 @@ export class PlatformStatsService {
         partnerName,
         verifiedAt: verifiedAtIso,
       });
+
+      // Spotlight: the highest CII CIEL PK approved (locked), newest first on a tie.
+      const lock = report.ciiV45Lock;
+      const lockedCii =
+        lock?.locked === true || (lock?.locked as unknown) === 'true'
+          ? resolveScoringCii({
+              section11: report.section11 as Record<string, unknown> | null,
+              ciiV45: (report.ciiV45 ?? null) as never,
+              ciiV45Lock: lock as never,
+            })
+          : null;
+      const spotlightTitle = report.opportunity?.title?.trim();
+      if (
+        lockedCii != null &&
+        spotlightTitle &&
+        (!topCommunityRecord ||
+          lockedCii > topCommunityRecord.cii ||
+          (lockedCii === topCommunityRecord.cii &&
+            verifiedAtIso > topCommunityRecord.verifiedAt))
+      ) {
+        topCommunityRecord = {
+          title: spotlightTitle,
+          city: geo?.name ?? null,
+          sdgs: [...reportSdgs].sort((a, b) => a - b),
+          cii: lockedCii,
+          badge:
+            pickCiiV45DisplayBadge(report.ciiV45, lock as never)?.name ?? null,
+          verifiedAt: verifiedAtIso,
+        };
+      }
 
       for (const g of reportSdgs) {
         const sAcc = sdgAccFor(g);
@@ -746,7 +817,7 @@ export class PlatformStatsService {
       verifiedHours += q.hours;
       peopleReachedLoose += q.peopleReached;
       peopleServingTotal += q.memberIds.length;
-      for (const name of q.partners) partnerKeys.add(normalizePartnerKey(name));
+      for (const name of q.partners) addPartnerKey(name);
       if (q.sdg) sdgSet.add(q.sdg);
       const geo = q.cityKey ? PAKISTAN_CITY_GEO[q.cityKey] : null;
       if (q.cityKey) {
@@ -811,7 +882,7 @@ export class PlatformStatsService {
           ),
           verifiedReports: acc.verifiedReports,
           sdgs: [...acc.sdgs].sort((a, b) => a - b),
-          partners: [...acc.partners].sort(),
+          partners: dedupePartnerNames(acc.partners),
         };
       })
       .sort((a, b) => b.peopleServing - a.peopleServing);
@@ -861,15 +932,14 @@ export class PlatformStatsService {
             .slice(0, 12),
         }))
         .sort((a, b) => a.number - b.number),
+      topCommunityRecord,
     };
   }
 
   /** Unique community-service opportunities with at least one verified/paid report. */
-  private async countVerifiedCommunityServiceProjects(): Promise<number> {
-    const rows = await this.studentReportsRepository.find({
-      where: verifiedRecordWhere(),
-      select: ['id', 'opportunityId', 'project_id'],
-    });
+  private countVerifiedCommunityServiceProjects(
+    rows: VerifiedReportLite[],
+  ): number {
     const ids = new Set<string>();
     for (const r of rows) {
       ids.add(r.opportunityId || r.project_id || r.id);
@@ -881,18 +951,19 @@ export class PlatformStatsService {
    * count per entity's own established "verified" definition (see each path's own service). */
   private async countVerifiedByPath(
     quickWork: QuickWorkLedgerEntry[],
+    verifiedReports: VerifiedReportLite[],
   ): Promise<PlatformStatsPayload['verified_by_path']> {
-    const [communityService, courseProject, fypThesis, ventures] =
-      await Promise.all([
-        this.countVerifiedCommunityServiceProjects(),
-        this.courseProjectRepository.count({
-          where: { status: 'submitted', facultyApprovalStatus: 'approved' },
-        }),
-        this.fypRepository.count({
-          where: { status: 'submitted', supervisorApprovalStatus: 'approved' },
-        }),
-        this.ventureRepository.find(),
-      ]);
+    const communityService =
+      this.countVerifiedCommunityServiceProjects(verifiedReports);
+    const [courseProject, fypThesis, ventures] = await Promise.all([
+      this.courseProjectRepository.count({
+        where: { status: 'submitted', facultyApprovalStatus: 'approved' },
+      }),
+      this.fypRepository.count({
+        where: { status: 'submitted', supervisorApprovalStatus: 'approved' },
+      }),
+      this.ventureRepository.find(),
+    ]);
     return {
       community_service: communityService + quickWork.length,
       course_project: courseProject,

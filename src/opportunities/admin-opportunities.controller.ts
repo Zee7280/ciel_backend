@@ -34,6 +34,7 @@ import { AdminSetOpportunityContactsDto } from './dto/admin-set-opportunity-cont
 import { AdminDirectoryControlDto } from './dto/admin-directory-control.dto';
 import { AdminUpdateOpportunityDetailsDto } from './dto/admin-update-opportunity-details.dto';
 import { AdminApproveOpportunityDto } from './dto/admin-approve-opportunity.dto';
+import { AdminApproveForPartnerDto } from './dto/admin-approve-for-partner.dto';
 
 type AuthedRequest = { user: { id: string; name?: string; email?: string } };
 
@@ -124,6 +125,39 @@ export class AdminOpportunitiesController {
       body?.instructions,
     );
     return { success: true, data: {} };
+  }
+
+  /** Partner confirmed off-platform but never clicked: CIEL PK approves the partner step for them.
+   * The opportunity then waits for CIEL final approval as usual. */
+  @Post(':id/approve-for-partner')
+  @UseGuards(RolesGuard)
+  @Roles(UserRole.SUPER_ADMIN)
+  async approveForPartner(
+    @Request() req: AuthedRequest,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() body?: AdminApproveForPartnerDto,
+  ) {
+    const { already, opportunity } =
+      await this.opportunitiesService.adminApproveForPartner(
+        id,
+        { id: req.user.id, name: req.user.name },
+        body?.note,
+      );
+    return {
+      success: true,
+      already,
+      message: already
+        ? 'The partner step was already approved.'
+        : 'Partner step approved on behalf of the partner.',
+      data: {
+        id: opportunity.id,
+        workflow_stage: opportunity.workflowStage,
+        status: opportunity.status,
+        partner_approval_status: opportunity.partnerApprovalStatus,
+        admin_can_approve:
+          this.opportunitiesService.adminCanFinalApprove(opportunity),
+      },
+    };
   }
 
   @Patch(':id/approve')

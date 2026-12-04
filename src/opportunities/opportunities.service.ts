@@ -59,6 +59,7 @@ import {
   WORKFLOW_STAGE,
   LINE_STATUS,
   ApprovalActor,
+  RecordedFor,
 } from './opportunity-workflow.service';
 import {
   normalizeOpportunityTitleForMatch,
@@ -98,6 +99,11 @@ import { Timesheet } from '../timesheets/entities/timesheet.entity';
 import { FacultyUniversityScopeService } from '../faculty-university-scope/faculty-university-scope.service';
 import { PlatformSettingsService } from '../settings/platform-settings.service';
 import { studentOpportunityMaterialSignature } from './student-opportunity-material.util';
+import {
+  canAdminApproveForPartner,
+  isClosedForReviewAction,
+  isPartnerLineAwaitingReview,
+} from './opportunity-partner-line.util';
 import {
   PRIVATE_TEAM_DISABLED_MESSAGE,
   privateTeamSeatsError,
@@ -1044,21 +1050,7 @@ export class OpportunitiesService {
 
   /** Rejected / revision / draft / closed rows can never be actioned through an emailed link. */
   private isClosedForTokenAction(opp: Opportunity): boolean {
-    const status = String(opp.status || '').toLowerCase();
-    return (
-      opp.workflowStage === WORKFLOW_STAGE.REJECTED ||
-      opp.workflowStage === WORKFLOW_STAGE.REVISION ||
-      [
-        'rejected',
-        'revision',
-        'draft',
-        'closed',
-        'cancelled',
-        'canceled',
-        'completed',
-        'archived',
-      ].includes(status)
-    );
+    return isClosedForReviewAction(opp);
   }
 
   private assertOpenForTokenAction(opp: Opportunity): void {
@@ -6140,6 +6132,7 @@ export class OpportunitiesService {
         ...this.getWorkflowResponseFields(opp),
         flow_status,
         admin_can_approve,
+        admin_can_approve_for_partner: canAdminApproveForPartner(opp),
         ...reviewerPhones(opp),
         // CIEL PK (this queue is Super Admin only) can ask the student to chase a slow reviewer.
         student_contact_phone:
@@ -7798,39 +7791,7 @@ export class OpportunitiesService {
    * (covers `pending_execution` + null workflow where execution org is still pending but partner may act).
    */
   isAwaitingPartnerDashboardReview(opp: Opportunity): boolean {
-    if (String(opp.status || '').toLowerCase() === 'draft') {
-      return false;
-    }
-    // A rejected / revision / closed listing is not in any reviewer's queue, even when this
-    // reviewer's own line still reads "pending" (e.g. CIEL PK rejected it first). Acting on it
-    // would resurrect a rejected row or skip the creator's required resubmit.
-    if (this.isClosedForTokenAction(opp)) {
-      return false;
-    }
-    if (!opp.requiresPartnerApproval || opp.partnerVerified) {
-      return false;
-    }
-    const pas = opp.partnerApprovalStatus;
-    if (
-      pas === LINE_STATUS.APPROVED ||
-      pas === LINE_STATUS.REJECTED ||
-      pas === LINE_STATUS.SKIPPED
-    ) {
-      return false;
-    }
-    if (opp.workflowStage === WORKFLOW_STAGE.PENDING_PARTNER) {
-      return true;
-    }
-    if (
-      opp.status === 'pending_partner' ||
-      opp.status === 'pending_execution'
-    ) {
-      return true;
-    }
-    if (pas === LINE_STATUS.PENDING || pas == null || pas === '') {
-      return true;
-    }
-    return false;
+    return isPartnerLineAwaitingReview(opp);
   }
 
   private isAwaitingFacultyDashboardReview(opp: Opportunity): boolean {
@@ -8150,6 +8111,85 @@ export class OpportunitiesService {
     });
 
     return saved;
+  }
+
+  /**
+   * CIEL PK approves the partner step for a partner who confirmed off-platform (phone, email, in
+   * person) but never clicked their link. Allowed exactly when the partner could approve it
+   * themselves right now (see `canAdminApproveForPartner`), so it never skips the faculty step and
+   * never touches a rejected / revision / closed listing. It moves the opportunity on just as the
+   * partner's own approval would (normally to CIEL final approval); the final approval stays a
+   * separate, deliberate step. The history entry keeps line `partner`, names the admin, carries
+   * the admin's note and is marked `recordedBy: 'admin'`.
+   */
+  async adminApproveForPartner(
+    opportunityId: string,
+    admin: ApprovalActor,
+    rawNote: unknown,
+  ) {
+    const note = this.normalizeDecisionReason(rawNote);
+    if (!note) {
+      throw new BadRequestException(
+        'Add a note on how the partner confirmed (for example: "Confirmed by phone with the partner contact").',
+      );
+    }
+    const opp = await this.findOne(opportunityId);
+    if (!opp) throw new NotFoundException('Opportunity not found');
+
+    // Idempotent: a double-click, or the partner approving first, must not stamp a second entry.
+    // (A listing with no partner also reads partnerVerified=true; that one is refused below.)
+    if (
+      opp.requiresPartnerApproval === true &&
+      (opp.partnerVerified === true ||
+        opp.partnerApprovalStatus === LINE_STATUS.APPROVED)
+    ) {
+      return { already: true, opportunity: opp };
+    }
+    if (!canAdminApproveForPartner(opp)) {
+      throw new BadRequestException(
+        isPartnerLineAwaitingReview(opp)
+          ? 'The faculty supervisor has not approved this opportunity yet. The partner step comes after faculty approval.'
+          : 'This opportunity is not waiting on a partner approval.',
+      );
+    }
+
+    const actor: ApprovalActor = {
+      id: admin?.id ?? null,
+      name: admin?.name?.trim() || 'CIEL PK',
+    };
+    const recordedFor: RecordedFor = { by: 'admin', note };
+    if (opp.isStudentCreated) {
+      this.opportunityWorkflow.afterPartnerVerified(opp, actor, recordedFor);
+      await this.assignFacultyIdFromSupervisionIfMissing(opp);
+    } else {
+      this.opportunityWorkflow.afterFacultyCreatedPartnerVerified(
+        opp,
+        actor,
+        recordedFor,
+      );
+    }
+    const saved = await this.opportunitiesRepository.save(opp);
+
+    // No "partner approved, please review" email to CIEL PK: CIEL PK did this itself.
+    if (saved.isStudentCreated) {
+      await this.notifyStudentOpportunityUpdate(saved, {
+        title: 'Partner step approved',
+        message:
+          "CIEL PK recorded your partner organisation's approval. Your opportunity is now waiting for CIEL final approval.",
+        emailSubject: 'Partner step approved on your opportunity',
+      });
+    }
+    return { already: false, opportunity: saved };
+  }
+
+  /** Admin queue / projects list flag: may CIEL PK approve the partner step for the partner now? */
+  adminCanApproveForPartner(opp: Opportunity): boolean {
+    return canAdminApproveForPartner(opp);
+  }
+
+  /** CIEL final approval is open on this row (same check as `approve`). */
+  adminCanFinalApprove(opp: Opportunity): boolean {
+    return this.isOpportunityReadyForAdminFinalApprove(opp);
   }
 
   /**

@@ -74,6 +74,7 @@ import {
   classifyBrowsePath,
 } from '../opportunities/student-browse-listing.util';
 import { buildOpportunityApprovalTracker } from '../opportunities/opportunity-approval-tracker.util';
+import { canAdminApproveForPartner } from '../opportunities/opportunity-partner-line.util';
 import {
   isTeamConfigurationComplete,
   resolveAttendanceUnlockStatus,
@@ -2075,6 +2076,8 @@ export class AdminService {
         admin_approval_status: opp.adminApprovalStatus ?? null,
         faculty_approval_status: opp.facultyApprovalStatus ?? null,
         partner_approval_status: opp.partnerApprovalStatus ?? null,
+        // CIEL PK may approve the partner step for a partner who confirmed off-platform.
+        admin_can_approve_for_partner: canAdminApproveForPartner(opp),
         admin_approved: opp.admin_approved ?? false,
         admin_hidden: opp.admin_hidden === true,
         admin_expired: opp.admin_expired === true,

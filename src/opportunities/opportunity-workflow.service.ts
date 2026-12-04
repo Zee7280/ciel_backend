@@ -25,6 +25,11 @@ export const LINE_STATUS = {
 
 export type ApprovalActor = { id?: string | null; name?: string | null } | null;
 
+/** CIEL PK recording a reviewer's decision for them (the reviewer confirmed off-platform). The
+ * history entry keeps the reviewer's `line`, names the admin as the actor, carries the admin's
+ * note as `reason`, and is marked `recordedBy: 'admin'`. */
+export type RecordedFor = { by: 'admin'; note: string };
+
 /**
  * Centralizes student-created opportunity lifecycle without breaking legacy `status` consumers.
  */
@@ -38,6 +43,7 @@ export class OpportunityWorkflowService {
     action: 'approved' | 'rejected' | 'revision_requested' | 'recalled',
     actor?: ApprovalActor,
     reason?: string | null,
+    recordedFor?: RecordedFor,
   ): void {
     if (!Array.isArray(opp.approvalHistory)) opp.approvalHistory = [];
     opp.approvalHistory.push({
@@ -48,6 +54,7 @@ export class OpportunityWorkflowService {
       at: new Date().toISOString(),
       version: opp.version || 1,
       reason: reason ?? null,
+      ...(recordedFor ? { recordedBy: 'admin' as const } : {}),
     });
   }
 
@@ -302,9 +309,20 @@ export class OpportunityWorkflowService {
   /**
    * Partner clicked verify link (student-created flow, `partnerToken`).
    */
-  afterPartnerVerified(opp: Opportunity, actor?: ApprovalActor): void {
+  afterPartnerVerified(
+    opp: Opportunity,
+    actor?: ApprovalActor,
+    recordedFor?: RecordedFor,
+  ): void {
     if (!opp.isStudentCreated) return;
-    this.stamp(opp, 'partner', 'approved', actor);
+    this.stamp(
+      opp,
+      'partner',
+      'approved',
+      actor,
+      recordedFor?.note,
+      recordedFor,
+    );
 
     opp.partnerVerified = true;
     opp.partnerApprovalStatus = LINE_STATUS.APPROVED;
@@ -331,9 +349,17 @@ export class OpportunityWorkflowService {
   afterFacultyCreatedPartnerVerified(
     opp: Opportunity,
     actor?: ApprovalActor,
+    recordedFor?: RecordedFor,
   ): void {
     if (opp.isStudentCreated) return;
-    this.stamp(opp, 'partner', 'approved', actor);
+    this.stamp(
+      opp,
+      'partner',
+      'approved',
+      actor,
+      recordedFor?.note,
+      recordedFor,
+    );
     opp.partnerVerified = true;
     opp.partnerApprovalStatus = LINE_STATUS.APPROVED;
     // Executing-org confirmation can run in parallel; do not skip `pending_execution` until that gate clears.

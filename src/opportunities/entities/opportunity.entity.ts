@@ -208,6 +208,9 @@ export class Opportunity {
     at: string;
     version: number;
     reason?: string | null;
+    /** `admin`: CIEL PK recorded this decision for the reviewer named by `line` (the reviewer
+     * confirmed off-platform); `actorName` is the admin and `reason` their note. */
+    recordedBy?: 'admin' | null;
   }[];
 
   /** Admin override for attendance approver routing (`auto` | `partner` | `faculty`). */

@@ -44,7 +44,11 @@ type TrackerOpp = {
   admin_approved?: boolean | null;
   createdAt?: Date | string | null;
   updatedAt?: Date | string | null;
-  approvalHistory?: Array<{ at?: string | null }> | null;
+  approvalHistory?: Array<{
+    at?: string | null;
+    line?: string | null;
+    action?: string | null;
+  }> | null;
   supervision?: Record<string, unknown> | null;
   partner_organization?: Record<string, unknown> | null;
 };
@@ -211,10 +215,14 @@ export function buildOpportunityApprovalTracker(
   }
 
   if (status === 'revision' || stage === 'revision') {
+    const hist = Array.isArray(opp.approvalHistory) ? opp.approvalHistory : [];
+    const recalled = lower(hist[hist.length - 1]?.action) === 'recalled';
     return {
       public_code,
       linked_draft: false,
-      currently_with: `${creator} — revision requested`,
+      currently_with: recalled
+        ? `${creator} — recalled for editing`
+        : `${creator} — revision requested`,
       currently_with_role: 'student',
       next_step: `${creator} updates and resubmits`,
       waiting_since: waitingSince(opp),

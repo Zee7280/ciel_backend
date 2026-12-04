@@ -35,7 +35,7 @@ export class OpportunityWorkflowService {
   private stamp(
     opp: Opportunity,
     line: 'faculty' | 'partner' | 'admin',
-    action: 'approved' | 'rejected' | 'revision_requested',
+    action: 'approved' | 'rejected' | 'revision_requested' | 'recalled',
     actor?: ApprovalActor,
     reason?: string | null,
   ): void {
@@ -478,6 +478,26 @@ export class OpportunityWorkflowService {
     if (reason) {
       opp.rejectionReason = reason;
     }
+  }
+
+  /**
+   * The student takes the listing back from the reviewer holding it ("Recall & Edit"). `line` is
+   * that reviewer; the entry records it so the history reads "recalled from Faculty". Line
+   * statuses stay as they are (an approval already given stays given; the held line stays
+   * pending), so the resubmission goes back to the same reviewer unless the edit reopens more.
+   */
+  afterCreatorRecall(
+    opp: Opportunity,
+    line: 'faculty' | 'partner' | 'admin',
+    actor?: ApprovalActor,
+    note?: string | null,
+  ): void {
+    this.stamp(opp, line, 'recalled', actor, note);
+    opp.workflowStage = WORKFLOW_STAGE.REVISION;
+    opp.status = 'revision';
+    // A recall is not reviewer feedback: an earlier reviewer's reason must not reappear as if it
+    // were the reason for this round.
+    opp.rejectionReason = null;
   }
 
   /** CIEL admin asks the student to update before final approval (faculty/partner lines may stay approved). */

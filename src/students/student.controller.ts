@@ -194,6 +194,25 @@ export class StudentController {
     return this.studentsService.remindOpportunityReviewer(req.user.id, id);
   }
 
+  /**
+   * "Recall & Edit": the student takes a submitted opportunity back from the reviewer holding it
+   * (faculty, partner or CIEL PK). Review pauses and that reviewer's emailed link stops working;
+   * saving the edit resubmits it. Optional `note` is kept in the approval history.
+   */
+  @Post('opportunity/:id/recall')
+  @UseInterceptors(RedactOpportunitySecretsInterceptor)
+  recallOpportunity(
+    @Request() req: AuthenticatedRequest,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() body: { note?: unknown } | undefined,
+  ) {
+    return this.studentsService.recallStudentOpportunity(
+      req.user.id,
+      id,
+      body?.note,
+    );
+  }
+
   /** Resend Faculty / CIEL PK report-review email. Does not change report status. */
   @Post('reports/:id/remind-reviewer')
   @Roles(

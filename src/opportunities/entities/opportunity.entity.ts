@@ -201,7 +201,8 @@ export class Opportunity {
   @Column({ type: 'jsonb', default: () => "'[]'" })
   approvalHistory: {
     line: 'faculty' | 'partner' | 'ngo' | 'admin';
-    action: 'approved' | 'rejected' | 'revision_requested';
+    /** `recalled`: the student took it back from `line` to edit it (not a reviewer decision). */
+    action: 'approved' | 'rejected' | 'revision_requested' | 'recalled';
     actorId?: string | null;
     actorName?: string | null;
     at: string;

@@ -1175,6 +1175,8 @@ describe('StudentsService.updateStudentOpportunity — same guards as create', (
         validateLocation: jest.fn(),
         validateTimeline: jest.fn(),
         snapshotStudentOpportunityResubmit: jest.fn(),
+        isStudentOpportunityUnderReview: jest.fn().mockReturnValue(true),
+        studentPendingEditNeedsResubmit: jest.fn().mockReturnValue(false),
         assertStudentTeamMode,
       },
     });
@@ -1704,6 +1706,7 @@ describe('StudentsService.updateStudentOpportunity — lifecycle guards and resu
     const save = jest.fn((row: unknown) => Promise.resolve(row));
     const notifyFaculty = jest.fn().mockResolvedValue(undefined);
     const notifyPartner = jest.fn().mockResolvedValue(undefined);
+    const pendingNeedsResubmit = jest.fn().mockReturnValue(false);
     const applyResubmit = jest.fn((row: Record<string, unknown>) => {
       row.workflowStage = 'pending_admin';
       row.status = 'pending_approval';
@@ -1728,14 +1731,25 @@ describe('StudentsService.updateStudentOpportunity — lifecycle guards and resu
           facultyEmail: 'teacher@uni.edu',
           partnerEmail: null,
           requiresPartner: false,
+          material: '{}',
         }),
+        isStudentOpportunityUnderReview: jest.fn().mockReturnValue(true),
+        studentPendingEditNeedsResubmit: pendingNeedsResubmit,
         applyStudentCreatedOpportunityResubmit: applyResubmit,
         notifyFacultyForStudentOpportunityVerification: notifyFaculty,
         notifyPartnerForStudentOpportunityPartnerQueue: notifyPartner,
       },
       ...serviceOverrides,
     });
-    return { service, opp, save, applyResubmit, notifyFaculty, notifyPartner };
+    return {
+      service,
+      opp,
+      save,
+      applyResubmit,
+      notifyFaculty,
+      notifyPartner,
+      pendingNeedsResubmit,
+    };
   };
 
   it('refuses to edit a LIVE listing (nothing saved)', async () => {
@@ -1793,6 +1807,31 @@ describe('StudentsService.updateStudentOpportunity — lifecycle guards and resu
     expect(opp.workflowStage).toBe('pending_faculty');
     expect(opp.version).toBe(1);
     expect(applyResubmit).not.toHaveBeenCalled();
+  });
+
+  it('an edit while pending that changes what was approved is resubmitted (material re-approval on)', async () => {
+    const { service, opp, applyResubmit, notifyFaculty, pendingNeedsResubmit } =
+      setupWith({ status: 'pending_approval', workflowStage: 'pending_admin' });
+    pendingNeedsResubmit.mockReturnValueOnce(true);
+    applyResubmit.mockImplementationOnce((row: Record<string, unknown>) => {
+      row.workflowStage = 'pending_faculty';
+      row.status = 'pending_faculty';
+      return Promise.resolve({ notifyFaculty: true, notifyPartner: false });
+    });
+    const res = await service.updateStudentOpportunity(
+      'stu-1',
+      'opp-1',
+      asEditDto({ title: 'New dates' }),
+    );
+    expect(res.message).toBe('Opportunity updated and resubmitted for review');
+    expect(applyResubmit).toHaveBeenCalledWith(
+      opp,
+      expect.objectContaining({ material: '{}' }),
+      { reopenOnMaterialChange: true },
+    );
+    expect(opp.version).toBe(2);
+    expect(opp.workflowStage).toBe('pending_faculty');
+    expect(notifyFaculty).toHaveBeenCalledTimes(1);
   });
 
   it('an edit during revision resubmits: pipeline re-planned, reason cleared, version bumped, reviewers notified per plan', async () => {

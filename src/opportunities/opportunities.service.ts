@@ -97,6 +97,7 @@ import { Payment } from '../payments/entities/payment.entity';
 import { Timesheet } from '../timesheets/entities/timesheet.entity';
 import { FacultyUniversityScopeService } from '../faculty-university-scope/faculty-university-scope.service';
 import { PlatformSettingsService } from '../settings/platform-settings.service';
+import { studentOpportunityMaterialSignature } from './student-opportunity-material.util';
 import {
   PRIVATE_TEAM_DISABLED_MESSAGE,
   privateTeamSeatsError,
@@ -117,6 +118,15 @@ import {
  * Shapes of the jsonb columns the entity / DTOs declare as `any`. These are read-only views
  * for type-safe access — the persisted JSON is not re-validated against them.
  */
+/** What a student listing looked like before an edit (see snapshotStudentOpportunityResubmit). */
+export type StudentResubmitSnapshot = {
+  facultyEmail: string | null;
+  partnerEmail: string | null;
+  requiresPartner: boolean;
+  /** studentOpportunityMaterialSignature: host, site, scope, dates, hours. */
+  material: string;
+};
+
 export interface TimelineJson {
   type?: string;
   start_date?: string;
@@ -1363,23 +1373,145 @@ export class OpportunitiesService {
   }
 
   /** Snapshot before student PATCH — used to detect faculty/partner assignment changes on resubmit. */
-  snapshotStudentOpportunityResubmit(opp: Opportunity): {
-    facultyEmail: string | null;
-    partnerEmail: string | null;
-    requiresPartner: boolean;
-  } {
+  snapshotStudentOpportunityResubmit(
+    opp: Opportunity,
+  ): StudentResubmitSnapshot {
     return {
       facultyEmail: this.getFacultyEmailFromOpportunity(opp),
       partnerEmail: this.resolvePartnerEmailFromOpportunity(opp),
       requiresPartner: this.studentCreatedPayloadRequiresPartner(
         opp as unknown as CreateOpportunityDto,
       ),
+      material: studentOpportunityMaterialSignature(opp),
+    };
+  }
+
+  /** A submitted student listing that a reviewer is holding right now (faculty, partner or CIEL PK). */
+  isStudentOpportunityUnderReview(opp: Opportunity): boolean {
+    if (!opp.isStudentCreated || opp.admin_approved) return false;
+    const stage = String(opp.workflowStage || '').toLowerCase();
+    const status = String(opp.status || '').toLowerCase();
+    if (
+      stage === WORKFLOW_STAGE.PENDING_FACULTY ||
+      stage === WORKFLOW_STAGE.PENDING_PARTNER ||
+      stage === WORKFLOW_STAGE.PENDING_ADMIN
+    ) {
+      return !['draft', 'rejected', 'revision', 'active', 'live'].includes(
+        status,
+      );
+    }
+    return (
+      !stage &&
+      ['pending_faculty', 'pending_partner', 'pending_approval'].includes(
+        status,
+      )
+    );
+  }
+
+  /**
+   * A student saved an edit while a reviewer still holds the listing. Approvals already given
+   * cover what was approved, so an edit that changes who reviews it (faculty or partner email,
+   * a partner added or removed) or what was approved (host, site, scope, dates, hours) is a
+   * resubmission. Anything else (title, description, a contact name or phone) is saved in place.
+   */
+  studentPendingEditNeedsResubmit(
+    opp: Opportunity,
+    before: StudentResubmitSnapshot,
+  ): boolean {
+    const after = this.snapshotStudentOpportunityResubmit(opp);
+    return (
+      this.normalizeEmail(before.facultyEmail || '') !==
+        this.normalizeEmail(after.facultyEmail || '') ||
+      this.normalizeEmail(before.partnerEmail || '') !==
+        this.normalizeEmail(after.partnerEmail || '') ||
+      before.requiresPartner !== after.requiresPartner ||
+      before.material !== after.material
+    );
+  }
+
+  /**
+   * Student "Recall & Edit": takes the listing back from whichever reviewer holds it so the
+   * student can change it. Review pauses (the row is in `revision`, which every reviewer action
+   * refuses) and the held reviewer's emailed link stops working. Saving the edit resubmits it
+   * through {@link applyStudentCreatedOpportunityResubmit}: back to the same reviewer, or to the
+   * faculty when the change touches what the faculty approved.
+   */
+  async recallStudentOpportunity(
+    userId: string,
+    opportunityId: string,
+    rawNote?: unknown,
+  ) {
+    const note = this.normalizeDecisionReason(rawNote) ?? null;
+    const opp = await this.opportunitiesRepository.findOne({
+      where: { id: opportunityId },
+    });
+    if (!opp) throw new NotFoundException('Opportunity not found');
+    if (!opp.isStudentCreated || opp.creatorId !== userId) {
+      throw new ForbiddenException(
+        'Only the student who submitted this opportunity can recall it.',
+      );
+    }
+    const stage = String(opp.workflowStage || '').toLowerCase();
+    const status = String(opp.status || '').toLowerCase();
+    if (stage === WORKFLOW_STAGE.REVISION || status === 'revision') {
+      // Already with the student (recalled earlier, or a reviewer asked for changes).
+      return {
+        success: true,
+        already: true,
+        message: 'This opportunity is already with you for editing.',
+        data: { id: opp.id, workflowStage: opp.workflowStage },
+      };
+    }
+    if (!this.isStudentOpportunityUnderReview(opp)) {
+      throw new BadRequestException(
+        opp.admin_approved || stage === WORKFLOW_STAGE.LIVE
+          ? 'This opportunity is already published and cannot be recalled.'
+          : status === 'draft'
+            ? 'This opportunity has not been submitted yet. Edit the draft instead.'
+            : 'This opportunity is not waiting on a review, so there is nothing to recall.',
+      );
+    }
+    const held: 'faculty' | 'partner' | 'admin' =
+      stage === WORKFLOW_STAGE.PENDING_FACULTY || status === 'pending_faculty'
+        ? 'faculty'
+        : stage === WORKFLOW_STAGE.PENDING_PARTNER ||
+            status === 'pending_partner'
+          ? 'partner'
+          : 'admin';
+    const user = await this.usersRepository.findOne({ where: { id: userId } });
+    this.opportunityWorkflow.afterCreatorRecall(
+      opp,
+      held,
+      { id: userId, name: user ? resolveDisplayNameForProfile(user) : null },
+      note,
+    );
+    // The link already emailed to the reviewer who held it must stop working; the resubmission
+    // sends a fresh one. Tokens of other reviewers are left alone.
+    if (held === 'faculty' && opp.faculty_verification_token) {
+      opp.faculty_verification_token = randomUUID();
+    }
+    if (held === 'partner' && opp.partnerToken) {
+      opp.partnerToken = randomUUID();
+    }
+    const saved = await this.opportunitiesRepository.save(opp);
+    return {
+      success: true,
+      recalled_from: held,
+      message:
+        'Recalled. Review is paused and the reviewer’s link no longer works. Edit the opportunity and resubmit it.',
+      data: {
+        id: saved.id,
+        workflowStage: saved.workflowStage,
+        status: saved.status,
+      },
     };
   }
 
   /**
    * After a student saves edits while `workflowStage === revision`, rewind the correct queue and
-   * invalidate stale approvals when faculty/partner assignments changed.
+   * invalidate stale approvals when faculty/partner assignments changed. With
+   * `reopenOnMaterialChange` (the student's own edits), a change to what the faculty approved
+   * (host, site, scope, dates, hours) also goes back to the faculty and then the partner.
    */
   async applyStudentCreatedOpportunityResubmit(
     opp: Opportunity,
@@ -1387,8 +1519,14 @@ export class OpportunitiesService {
       facultyEmail: string | null;
       partnerEmail: string | null;
       requiresPartner: boolean;
+      material?: string;
     },
+    options: { reopenOnMaterialChange?: boolean } = {},
   ): Promise<{ notifyFaculty: boolean; notifyPartner: boolean }> {
+    const materialChanged =
+      !!options.reopenOnMaterialChange &&
+      typeof before.material === 'string' &&
+      before.material !== studentOpportunityMaterialSignature(opp);
     const dto = opp as unknown as CreateOpportunityDto;
     const requiresPartnerNow = this.studentCreatedPayloadRequiresPartner(dto);
     opp.requiresPartnerApproval = requiresPartnerNow;
@@ -1420,6 +1558,7 @@ export class OpportunitiesService {
     const facultyLineNeedsReview =
       !noFacultyLine &&
       (facultyEmailChanged ||
+        materialChanged ||
         opp.facultyApprovalStatus === LINE_STATUS.REJECTED ||
         opp.facultyApprovalStatus === LINE_STATUS.REVISION_REQUESTED ||
         opp.faculty_verification_status === 'rejected' ||
@@ -1442,6 +1581,11 @@ export class OpportunitiesService {
         ? LINE_STATUS.PENDING
         : LINE_STATUS.NOT_APPLICABLE;
       opp.partnerVerified = !partnerNowRequired;
+      if (materialChanged && partnerNowRequired) {
+        // The partner approved the old host / site / dates: its old link must not approve the new
+        // version. The partner is emailed a fresh link once the faculty approves again.
+        opp.partnerToken = randomUUID();
+      }
       opp.adminApprovalStatus = LINE_STATUS.PENDING;
       opp.admin_approved = false;
       return { notifyFaculty: true, notifyPartner: false };
@@ -1451,6 +1595,7 @@ export class OpportunitiesService {
       partnerNowRequired &&
       (requiresPartnerChanged ||
         partnerEmailChanged ||
+        materialChanged ||
         opp.partnerApprovalStatus === LINE_STATUS.REJECTED ||
         opp.partnerApprovalStatus === LINE_STATUS.REVISION_REQUESTED ||
         !opp.partnerVerified ||
@@ -4031,6 +4176,12 @@ export class OpportunitiesService {
       opportunity.adminApprovalStatus === LINE_STATUS.REVISION_REQUESTED;
     const studentResubmitBefore =
       this.snapshotStudentOpportunityResubmit(opportunity);
+    // Same rule as the student edit route: an edit while a reviewer still holds the listing is a
+    // resubmission when it changes the reviewers or what they approved.
+    const studentWasUnderReview =
+      isStudentOwner &&
+      !studentNeedsResubmit &&
+      this.isStudentOpportunityUnderReview(opportunity);
 
     // Student owners: no editing once approved/live, and they can never widen who may see/apply.
     // (Rejected / revision listings stay editable here — that is the resubmit path.)
@@ -4272,12 +4423,25 @@ export class OpportunitiesService {
     // the review pipeline — via the same stage-aware logic used for admin-driven contact edits, so
     // a private-candidate listing (no faculty line at all) doesn't get wrongly forced into
     // pending_faculty the way a blind initStudentCreated() call would.
-    if (isStudentOwner && studentNeedsResubmit) {
+    let studentResubmitPlan: {
+      notifyFaculty: boolean;
+      notifyPartner: boolean;
+    } | null = null;
+    if (
+      isStudentOwner &&
+      (studentNeedsResubmit ||
+        (studentWasUnderReview &&
+          this.studentPendingEditNeedsResubmit(
+            opportunity,
+            studentResubmitBefore,
+          )))
+    ) {
       opportunity.rejectionReason = null;
       opportunity.version = (opportunity.version || 1) + 1;
-      await this.applyStudentCreatedOpportunityResubmit(
+      studentResubmitPlan = await this.applyStudentCreatedOpportunityResubmit(
         opportunity,
         studentResubmitBefore,
+        { reopenOnMaterialChange: true },
       );
     }
 
@@ -4454,6 +4618,18 @@ export class OpportunitiesService {
 
     const savedOpportunity =
       await this.opportunitiesRepository.save(opportunity);
+    // The reviewer the student's resubmission now waits on is emailed a fresh link (this route
+    // used to move the row without telling anyone).
+    if (studentResubmitPlan?.notifyFaculty) {
+      await this.notifyFacultyForStudentOpportunityVerification(
+        savedOpportunity,
+      );
+    }
+    if (studentResubmitPlan?.notifyPartner) {
+      await this.notifyPartnerForStudentOpportunityPartnerQueue(
+        savedOpportunity,
+      );
+    }
     if (notifyFacultyAfterOrgResubmit) {
       await this.notifyFacultyForStudentOpportunityVerification(
         savedOpportunity,

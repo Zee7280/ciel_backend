@@ -2447,6 +2447,18 @@ export class StudentsService {
     };
   }
 
+  recallStudentOpportunity(
+    userId: string,
+    opportunityId: string,
+    note?: unknown,
+  ) {
+    return this.opportunitiesService.recallStudentOpportunity(
+      userId,
+      opportunityId,
+      note,
+    );
+  }
+
   remindOpportunityReviewer(userId: string, opportunityId: string) {
     return this.opportunitiesService.remindOpportunityReviewer(
       userId,
@@ -2526,6 +2538,16 @@ export class StudentsService {
           opportunity.adminApprovalStatus === LINE_STATUS.REVISION_REQUESTED));
     const resubmitSnapshot =
       opportunity.isStudentCreated && returnedForRevision
+        ? this.opportunitiesService.snapshotStudentOpportunityResubmit(
+            opportunity,
+          )
+        : null;
+    // Edited while a reviewer still holds it (no Recall first): approvals already given cover the
+    // version that was approved, so an edit that changes the reviewers or what they approved is
+    // resubmitted below; anything else is saved in place.
+    const underReviewSnapshot =
+      !resubmitSnapshot &&
+      this.opportunitiesService.isStudentOpportunityUnderReview(opportunity)
         ? this.opportunitiesService.snapshotStudentOpportunityResubmit(
             opportunity,
           )
@@ -2648,11 +2670,21 @@ export class StudentsService {
 
     let notifyFacultyAfterResubmit = false;
     let notifyPartnerAfterResubmit = false;
-    if (resubmitSnapshot) {
+    const resubmitFrom =
+      resubmitSnapshot ??
+      (underReviewSnapshot &&
+      this.opportunitiesService.studentPendingEditNeedsResubmit(
+        opportunity,
+        underReviewSnapshot,
+      )
+        ? underReviewSnapshot
+        : null);
+    if (resubmitFrom) {
       const plan =
         await this.opportunitiesService.applyStudentCreatedOpportunityResubmit(
           opportunity,
-          resubmitSnapshot,
+          resubmitFrom,
+          { reopenOnMaterialChange: true },
         );
       notifyFacultyAfterResubmit = plan.notifyFaculty;
       notifyPartnerAfterResubmit = plan.notifyPartner;
@@ -2677,7 +2709,7 @@ export class StudentsService {
     return {
       success: true,
       data: saved,
-      message: resubmitSnapshot
+      message: resubmitFrom
         ? 'Opportunity updated and resubmitted for review'
         : 'Opportunity updated successfully',
     };
